@@ -37,6 +37,7 @@ export function createSigningRoutes(deps?: SigningDeps) {
         primaryUrl: c.env?.TSA_PRIMARY_URL || process.env.TSA_PRIMARY_URL,
         fallbackUrl: c.env?.TSA_FALLBACK_URL || process.env.TSA_FALLBACK_URL,
         fallback2Url: c.env?.TSA_FALLBACK2_URL || process.env.TSA_FALLBACK2_URL,
+        beatQuantumCnsaUrl: c.env?.BEATQUANTUM_TSA_URL || process.env.BEATQUANTUM_TSA_URL,
       });
 
     const sealingService = new PadesSealingService(
@@ -45,6 +46,7 @@ export function createSigningRoutes(deps?: SigningDeps) {
       tsa,
       audit,
       new SigningClient(c.env?.SIGNING_SERVICE_URL, c.env?.SIGNING_SERVICE_TOKEN),
+      c.env?.KEY_CUSTODY_MASTER_KEY,
     );
     const verificationService = new VerificationService(
       prisma,
@@ -81,6 +83,8 @@ export function createSigningRoutes(deps?: SigningDeps) {
       organisationId: orgId,
       userId,
       certificateId: parseResult.data.certificateId,
+      algorithm: parseResult.data.algorithm,
+      tsaProviderId: parseResult.data.tsaProviderId,
       pdfData: parseResult.data.pdfData,
       ipAddress: ip,
       userAgent,

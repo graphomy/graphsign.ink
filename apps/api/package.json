@@ -15,6 +15,7 @@
   },
   "dependencies": {
     "@graphsign/db": "workspace:*",
+    "@noble/post-quantum": "^0.7.1",
     "hono": "^4.13.13",
     "jose": "^6.2.13",
     "node-forge": "^1.4.0",

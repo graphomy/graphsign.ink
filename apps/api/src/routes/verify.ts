@@ -89,6 +89,7 @@ export function createPublicVerifyRoutes(deps?: VerifyDeps) {
 
     const report = await verificationService.verifyUploadedFile(body.fileData, {
       expectedToken: body.expectedToken,
+      suppliedPublicKeyPem: body.publicKeyPem || body.certificatePem,
       context,
     });
     return c.json(report, 200);
@@ -103,7 +104,10 @@ export function createPublicVerifyRoutes(deps?: VerifyDeps) {
       throw new BadRequestError('Missing fileData in request payload.');
     }
 
-    const report = await verificationService.verifyOffline(body.fileData, body.certificatePem);
+    const report = await verificationService.verifyOffline(
+      body.fileData,
+      body.publicKeyPem || body.certificatePem,
+    );
     return c.json(report, 200);
   });
 

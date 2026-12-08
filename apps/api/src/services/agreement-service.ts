@@ -200,6 +200,7 @@ export class AgreementService {
         fileSize: input.fileSize,
         mimeType: isMarkdown ? 'text/markdown' : 'application/pdf',
         markdownContent,
+        ...(input.signingAlgorithm ? { signingAlgorithm: input.signingAlgorithm } : {}),
         tags: input.tags ? (input.tags as any) : [],
         metadata: {
           ...((input.metadata as any) || {}),
@@ -303,6 +304,7 @@ export class AgreementService {
         fileName: `${cleanTitle}.pdf`,
         fileSize: estimatedSizeBytes,
         mimeType: 'application/pdf',
+        ...(input.signingAlgorithm ? { signingAlgorithm: input.signingAlgorithm } : {}),
         tags: input.tags ? (input.tags as any) : [],
         metadata: input.metadata ? (input.metadata as any) : {},
         version: '0.1',

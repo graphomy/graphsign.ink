@@ -42,6 +42,9 @@ export type Env = {
   TSA_PRIMARY_URL?: string;
   TSA_FALLBACK_URL?: string;
   TSA_FALLBACK2_URL?: string;
+  BEATQUANTUM_TSA_URL?: string;
+  PQC_DEFAULT_ALGORITHM?: string;
+  KEY_CUSTODY_MASTER_KEY?: string;
 };
 
 type Variables = {

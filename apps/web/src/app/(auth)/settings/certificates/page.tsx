@@ -26,6 +26,8 @@ interface SigningCertificate {
   name: string;
   type: 'SELF_SIGNED' | 'BYO';
   algorithm: string;
+  keyVersion?: number;
+  pkcs11KeyId?: string;
   keyFingerprint: string;
   serialNumber: string;
   subjectDn: string;
@@ -69,9 +71,9 @@ function CertificatesContent() {
     if (typeof window === 'undefined') return '';
     return localStorage.getItem('graphsign_user_email') || '';
   });
-  const [genAlgo, setGenAlgo] = useState<'RSA_2048' | 'RSA_4096' | 'ECDSA_P256' | 'ECDSA_P384'>(
-    'RSA_2048',
-  );
+  const [genAlgo, setGenAlgo] = useState<
+    'ML_DSA_65' | 'ML_DSA_44' | 'ML_DSA_87' | 'RSA_2048' | 'RSA_4096' | 'ECDSA_P256' | 'ECDSA_P384'
+  >('ML_DSA_65');
   const [genValidityDays, setGenValidityDays] = useState(730);
 
   const [uploadName, setUploadName] = useState('');
@@ -408,6 +410,22 @@ function CertificatesContent() {
                         <span className="px-2 py-0.5 rounded text-[10px] font-mono font-medium bg-slate-100 border border-slate-200 text-slate-700">
                           {cert.type.replace('_', ' ')}
                         </span>
+                        <span
+                          className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider ${
+                            cert.algorithm.startsWith('ML_DSA') ||
+                            cert.algorithm.startsWith('SLH_DSA')
+                              ? 'bg-emerald-50 border border-emerald-200 text-emerald-700'
+                              : 'bg-amber-50 border border-amber-200 text-amber-800'
+                          }`}
+                        >
+                          {cert.algorithm.startsWith('ML_DSA') ||
+                          cert.algorithm.startsWith('SLH_DSA')
+                            ? 'Post-Quantum (FIPS 204)'
+                            : 'Legacy Classical'}
+                        </span>
+                        <span className="px-2 py-0.5 rounded text-[10px] font-mono font-medium bg-slate-50 border border-slate-200 text-slate-600">
+                          v{cert.keyVersion || 1}
+                        </span>
                       </div>
                       <p className="text-xs text-slate-500 font-mono truncate max-w-xl">
                         Subject: {cert.subjectDn}
@@ -742,12 +760,19 @@ function CertificatesContent() {
                     onChange={(e) => setGenAlgo(e.target.value as typeof genAlgo)}
                     className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-red-500 focus:bg-white"
                   >
-                    <option value="RSA_2048">
-                      RSA 2048-bit (Standard / Universal Compatibility)
+                    <option value="ML_DSA_65">
+                      ML-DSA-65 (Recommended — Post-Quantum FIPS 204)
                     </option>
-                    <option value="RSA_4096">RSA 4096-bit (High Security)</option>
-                    <option value="ECDSA_P256">ECDSA P-256 (NIST Curve / Modern)</option>
-                    <option value="ECDSA_P384">ECDSA P-384 (Suite B Compliant)</option>
+                    <option value="ML_DSA_87">
+                      ML-DSA-87 (Post-Quantum High Security FIPS 204)
+                    </option>
+                    <option value="ML_DSA_44">ML-DSA-44 (Post-Quantum Compact FIPS 204)</option>
+                    <option value="RSA_2048">
+                      RSA 2048-bit (Legacy Compatibility / Adobe Acrobat)
+                    </option>
+                    <option value="RSA_4096">RSA 4096-bit (Legacy High Security)</option>
+                    <option value="ECDSA_P256">ECDSA P-256 (Legacy Classical Curve)</option>
+                    <option value="ECDSA_P384">ECDSA P-384 (Legacy Suite B)</option>
                   </select>
                 </div>
                 <div>

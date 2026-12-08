@@ -41,6 +41,7 @@
 - **🔄 Multi-Party Signing Workflows**: Route agreements sequentially (ordered routing) or in parallel across external signers with automatic reminder dispatches and status progression (`Draft` ➔ `In Review` ➔ `Approved` ➔ `Sent` ➔ `Completed`).
 - **⚖️ Scoped Review Decision Engine**: Built-in internal review gates strictly accessible by designated reviewers and administrators before contracts are dispatched for execution.
 - **🛡️ Enterprise Multi-Tenancy & RBAC**: Strict tenant boundaries enforced via PostgreSQL Row-Level Security (RLS) policies, organization roles (`owner`, `admin`, `member`, `reviewer`), and granular permission enforcement (`documents:read`, `documents:write`, `templates:manage`).
+- **🔐 Post-Quantum & Hybrid Digital Signatures**: Modular cryptographic architecture supporting NIST FIPS 204 **ML-DSA-65** (primary PQC), ML-DSA-44/87, SLH-DSA, and legacy RSA/ECDSA with envelope-encrypted key custody, key versioning, and RFC 3161 post-quantum timestamping via **BeatQuantum TSA** (`ML-DSA-87`). See [PQC Architecture](docs/pqc-architecture.md).
 - **🔒 Tamper-Evident Hash Chains**: SHA-256 hash-chained cryptographic audit logs capturing user agent, IP address, exact timestamps, and certificate validations for forensic admissibility.
 - **⏱️ Timezone-Standardized Records**: All dates and audit logs formatted deterministically in `DD-MON-YYYY HH:mm (TZ)` (e.g. `23-AUG-2026 15:45 (GMT)`), automatically localized to the user's configured profile timezone.
 - **🔑 Dual-Factor Authentication (MFA)**: TOTP authenticator app enforcement, secure session token rotation, and single-session settings controls.
@@ -225,9 +226,10 @@ pnpm build
 
 ## 📚 Documentation & Wiki
 
-Comprehensive architecture specs, API guides, compliance checklists, and troubleshooting runbooks are maintained in our central Wiki:
+Comprehensive architecture specs, API guides, compliance checklists, and troubleshooting runbooks are maintained in our repository docs and central Wiki:
 
-👉 **[Graphsign.ink Knowledge Base & Documentation Wiki](https://github.com/graphomy/graphsign.ink/wiki)**
+- **[Post-Quantum Cryptography (PQC) Architecture & Verification Guide](docs/pqc-architecture.md)** — ML-DSA-65 (FIPS 204), BeatQuantum TSA integration, key custody model, and independent signature verification.
+- **[Graphsign.ink Knowledge Base & Documentation Wiki](https://github.com/graphomy/graphsign.ink/wiki)**
 
 ---
 

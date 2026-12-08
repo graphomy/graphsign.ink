@@ -51,6 +51,8 @@ export const updateOrganisationSettingsSchema = z.object({
   mfaRequiredRoles: z.array(z.string()).optional(),
 });
 
+import { SIGNING_ALGORITHM_VALUES, TSA_PROVIDER_VALUES } from './certificate-validators.js';
+
 export const updateComplianceSettingsSchema = z.object({
   allowedEsignStandards: z
     .array(z.enum(['ESIGN', 'UETA', 'eIDAS_SES', 'eIDAS_AES', 'eIDAS_QES', 'PART_11']))
@@ -63,6 +65,8 @@ export const updateComplianceSettingsSchema = z.object({
     .min(1, 'Retention period must be at least 1 day')
     .max(365, 'Retention period cannot exceed 365 days (1 year)')
     .optional(),
+  preferredSigningAlgorithm: z.enum(SIGNING_ALGORITHM_VALUES).optional(),
+  preferredTsaProvider: z.enum(TSA_PROVIDER_VALUES).optional(),
 });
 
 export const suspendOrganisationSchema = z.object({

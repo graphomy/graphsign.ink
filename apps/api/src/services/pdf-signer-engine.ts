@@ -1,11 +1,29 @@
 import { PDFDocument, PDFName, PDFHexString, PDFString } from 'pdf-lib';
 import forge from 'node-forge';
-import crypto from 'crypto';
+import {
+  buildCmsSignedAttributes,
+  buildCmsSignedData,
+  buildX509TbsCertificate,
+  bytesToBase64,
+  bytesToHex,
+  derToPem,
+  finalizeX509Certificate,
+  parseX509CertificateDer,
+  pemToDer,
+} from '../crypto/asn1.js';
+import {
+  ALGORITHM_REGISTRY,
+  isPostQuantumAlgorithm,
+  normalizeAlgorithmId,
+} from '../crypto/oids.js';
+import type { HashAlgorithmName, SigningAlgorithm } from '../crypto/types.js';
+import { KeyCustodyService } from './key-custody-service.js';
 
 export interface SignPdfOptions {
   pdfBytes: Uint8Array | Buffer;
   certificatePem: string;
   privateKeyPem: string;
+  algorithm?: SigningAlgorithm;
   reason?: string;
   contactInfo?: string;
   location?: string;
@@ -22,18 +40,30 @@ export interface PdfSignerResult {
   signedPdfBytes: Uint8Array;
   signedPdfBase64: string;
   documentHash: string;
+  signedBytesDigestHex: string;
+  hashAlgorithm: HashAlgorithmName;
+  algorithm: SigningAlgorithm;
+  certificatePem: string;
   byteRange: [number, number, number, number];
   hexSignatureLength: number;
   signatureValueBytes: Uint8Array;
+  signatureValueBase64: string;
 }
 
 const BYTE_RANGE_PLACEHOLDER = '/ByteRange [ 0 1000000000 1000000000 1000000000 ]';
-const CONTENTS_PLACEHOLDER_HEX_LEN = 32768; // 16384 bytes reserved for PKCS#7 container with full cert chain and RFC 3161 timestamp
+// 32KB raw (65536 hex) for classical; 128KB raw (262144 hex) for PQC + BeatQuantum TSA tokens & chains
+const CLASSICAL_PLACEHOLDER_HEX_LEN = 65536;
+const PQC_PLACEHOLDER_HEX_LEN = 262144;
+
+async function digestWithWebCrypto(alg: HashAlgorithmName, data: Uint8Array): Promise<Uint8Array> {
+  const hash = await crypto.subtle.digest(alg, new Uint8Array(data));
+  return new Uint8Array(hash);
+}
 
 /**
- * Native PDF digital signature engine.
- * Embeds standard ISO 32000-1 / PAdES / PKCS#7 detached digital signatures
- * recognized by Adobe Acrobat Reader, Apple Preview, and compliance validators.
+ * Modular PDF digital signature engine.
+ * Embeds ISO 32000-1 / PAdES / RFC 9882 CMS SignedData detached signatures
+ * for ML-DSA-65 (FIPS 204), ML-DSA-44/87, SLH-DSA, ECDSA, and legacy RSA.
  */
 export class PdfSignerEngine {
   /**
@@ -45,16 +75,19 @@ export class PdfSignerEngine {
       reason?: string;
       contactInfo?: string;
       signingTime?: Date;
+      placeholderHexLength?: number;
+      subFilter?: string;
     } = {},
   ): Promise<void> {
     const signingDate = options.signingTime || new Date();
+    const placeholderLen = options.placeholderHexLength || CLASSICAL_PLACEHOLDER_HEX_LEN;
 
     const signatureDict = pdfDoc.context.obj({
       Type: 'Sig',
       Filter: 'Adobe.PPKLite',
-      SubFilter: 'adbe.pkcs7.detached',
+      SubFilter: options.subFilter || 'adbe.pkcs7.detached',
       ByteRange: [0, 1000000000, 1000000000, 1000000000],
-      Contents: PDFHexString.of('0'.repeat(CONTENTS_PLACEHOLDER_HEX_LEN)),
+      Contents: PDFHexString.of('0'.repeat(placeholderLen)),
       Reason: PDFString.of(
         options.reason || 'Cryptographically signed and sealed via graphsign.ink',
       ),
@@ -63,7 +96,6 @@ export class PdfSignerEngine {
     });
     const sigRef = pdfDoc.context.register(signatureDict);
 
-    // Attach invisible signature widget annotation to first page
     const firstPage = pdfDoc.getPage(0);
     const widgetDict = pdfDoc.context.obj({
       Type: 'Annot',
@@ -78,106 +110,164 @@ export class PdfSignerEngine {
     const widgetRef = pdfDoc.context.register(widgetDict);
     firstPage.node.addAnnot(widgetRef);
 
-    // Register signature in document /AcroForm
     const acroForm = pdfDoc.catalog.getOrCreateAcroForm();
     acroForm.dict.set(PDFName.of('SigFlags'), pdfDoc.context.obj(3));
     acroForm.addField(widgetRef);
   }
 
   /**
-   * Ensures an X.509 certificate PEM is syntactically valid and parseable by ASN.1 engines.
-   * If a legacy raw SPKI PEM was passed, generates a valid self-signed certificate using the private key.
+   * Ensures an X.509 certificate PEM and private key PEM are valid for the chosen algorithm.
+   * Synthesizes a valid self-signed X.509 v3 cert only when legacy stub/incomplete cert PEM is given.
    */
-  static ensureValidCertificate(
+  static async ensureValidCertificateAndKey(
     certificatePem: string,
     privateKeyPem: string,
-    subjectName: string = 'graphsign.ink Document Signing',
-  ): {
+    requestedAlgorithm?: SigningAlgorithm,
+    subjectName = 'graphsign.ink Document Signing',
+    keyCustody = new KeyCustodyService(),
+  ): Promise<{
+    algorithm: SigningAlgorithm;
     certificatePem: string;
-    forgeCert: forge.pki.Certificate;
-    forgeKey: forge.pki.rsa.PrivateKey;
-  } {
-    let forgeKey: forge.pki.rsa.PrivateKey;
-    if (privateKeyPem && privateKeyPem.trim()) {
+    certificateDer: Uint8Array;
+    privateKeyPem: string;
+  }> {
+    let resolvedAlg: SigningAlgorithm =
+      (requestedAlgorithm && normalizeAlgorithmId(requestedAlgorithm)) || 'RSA_2048';
+
+    let certDer: Uint8Array | null = null;
+    if (certificatePem && certificatePem.includes('BEGIN CERTIFICATE')) {
       try {
-        forgeKey = forge.pki.privateKeyFromPem(privateKeyPem);
+        const candidateDer = pemToDer(certificatePem);
+        const parsed = parseX509CertificateDer(candidateDer);
+        certDer = candidateDer;
+        if (!requestedAlgorithm) {
+          resolvedAlg = parsed.publicKeyAlgorithm;
+        }
       } catch {
+        certDer = null;
+      }
+    }
+
+    let effectivePrivPem = privateKeyPem;
+    if (!effectivePrivPem || !effectivePrivPem.includes('BEGIN')) {
+      const generated = await keyCustody.generateKeyPair(resolvedAlg);
+      effectivePrivPem = generated.privateKeyPem;
+      certDer = null; // Must match new keypair
+    }
+
+    if (!certDer) {
+      // Derive or generate matching X.509 v3 certificate
+      let spkiDer: Uint8Array;
+      if (isPostQuantumAlgorithm(resolvedAlg)) {
+        // Re-derive SPKI from raw/PKCS8 if needed, or generate fresh keypair if incompatible
         try {
-          forgeKey = forge.pki.privateKeyFromPem(privateKeyPem);
+          const sigTest = await keyCustody.signBytes(
+            resolvedAlg,
+            effectivePrivPem,
+            new Uint8Array([1, 2, 3]),
+          );
+          if (!sigTest.length) throw new Error('Invalid key');
         } catch {
-          const pair = forge.pki.rsa.generateKeyPair(2048);
-          forgeKey = pair.privateKey;
+          const generated = await keyCustody.generateKeyPair(resolvedAlg);
+          effectivePrivPem = generated.privateKeyPem;
         }
       }
-    } else {
-      const pair = forge.pki.rsa.generateKeyPair(2048);
-      forgeKey = pair.privateKey;
-    }
 
-    let forgeCert: forge.pki.Certificate | null = null;
-    try {
-      forgeCert = forge.pki.certificateFromPem(certificatePem);
-      if (!forgeCert.publicKey) forgeCert = null;
-    } catch {
-      forgeCert = null;
-    }
+      if (resolvedAlg.startsWith('RSA')) {
+        try {
+          const forgeKey = forge.pki.privateKeyFromPem(effectivePrivPem);
+          const pubAsn1 = forge.pki.publicKeyToAsn1(
+            forge.pki.setRsaPublicKey(forgeKey.n, forgeKey.e),
+          );
+          spkiDer = Uint8Array.from(Buffer.from(forge.asn1.toDer(pubAsn1).getBytes(), 'binary'));
+        } catch {
+          const generated = await keyCustody.generateKeyPair(resolvedAlg);
+          effectivePrivPem = generated.privateKeyPem;
+          spkiDer = pemToDer(generated.publicKeyPem);
+        }
+      } else if (isPostQuantumAlgorithm(resolvedAlg)) {
+        try {
+          const pubPem = keyCustody.derivePublicKeyPem(resolvedAlg, effectivePrivPem);
+          spkiDer = pemToDer(pubPem);
+        } catch {
+          const generated = await keyCustody.generateKeyPair(resolvedAlg);
+          effectivePrivPem = generated.privateKeyPem;
+          spkiDer = pemToDer(generated.publicKeyPem);
+        }
+      } else {
+        // For ECDSA without matching SPKI, generate a cohesive keypair + X.509 cert
+        const generated = await keyCustody.generateKeyPair(resolvedAlg);
+        effectivePrivPem = generated.privateKeyPem;
+        spkiDer = pemToDer(generated.publicKeyPem);
+      }
 
-    if (!forgeCert) {
-      // Synthesize a valid X.509 v3 self-signed certificate from the private key
-      forgeCert = forge.pki.createCertificate();
-      forgeCert.publicKey = forge.pki.setRsaPublicKey(forgeKey.n, forgeKey.e);
-      forgeCert.serialNumber = '01' + (crypto.randomBytes(8) as any).toString('hex');
-      forgeCert.validity.notBefore = new Date();
-      forgeCert.validity.notAfter = new Date();
-      forgeCert.validity.notAfter.setFullYear(forgeCert.validity.notBefore.getFullYear() + 2);
+      const validFrom = new Date();
+      const validTo = new Date(validFrom.getTime() + 730 * 24 * 60 * 60 * 1000);
+      const serialBytes = crypto.getRandomValues(new Uint8Array(8));
+      serialBytes[0] = serialBytes[0]! & 0x7f || 0x01;
 
-      const attrs = [
-        { name: 'commonName', value: subjectName },
-        { name: 'organizationName', value: 'graphsign.ink Trusted Infrastructure' },
-        { name: 'countryName', value: 'US' },
-      ];
-      forgeCert.setSubject(attrs);
-      forgeCert.setIssuer(attrs);
-
-      forgeCert.setExtensions([
-        { name: 'basicConstraints', cA: true },
-        {
-          name: 'keyUsage',
-          keyCertSign: true,
-          digitalSignature: true,
-          nonRepudiation: true,
+      const tbsDer = buildX509TbsCertificate({
+        serialNumberBytes: serialBytes,
+        signatureAlgorithm: resolvedAlg,
+        subject: {
+          commonName: subjectName,
+          organization: 'graphsign.ink Trusted Infrastructure',
+          country: 'US',
         },
-        {
-          name: 'extKeyUsage',
-          emailProtection: true,
-          timeStamping: true,
-        },
-      ]);
+        validFrom,
+        validTo,
+        spkiDer,
+        isCa: true,
+      });
 
-      forgeCert.sign(forgeKey, forge.md.sha256.create());
-      certificatePem = forge.pki.certificateToPem(forgeCert);
+      const certSig = await keyCustody.signBytes(resolvedAlg, effectivePrivPem, tbsDer);
+      certDer = finalizeX509Certificate(tbsDer, resolvedAlg, certSig);
+      certificatePem = derToPem(certDer, 'CERTIFICATE');
     }
 
-    return { certificatePem, forgeCert, forgeKey };
+    return {
+      algorithm: resolvedAlg,
+      certificatePem,
+      certificateDer: certDer,
+      privateKeyPem: effectivePrivPem,
+    };
   }
 
   /**
-   * Applies a cryptographic PAdES / PKCS#7 detached digital signature to the PDF byte buffer.
+   * Signs a PDF with an embedded CMS SignedData signature + optional RFC 3161 timestamp.
+   * Supports ML-DSA-65 (FIPS 204 / RFC 9882), ML-DSA-44/87, SLH-DSA, ECDSA, and legacy RSA.
    */
   static async signPdf(options: SignPdfOptions): Promise<PdfSignerResult> {
-    let rawBuffer: Buffer;
+    const keyCustody = new KeyCustodyService();
+    const { algorithm, certificatePem, certificateDer, privateKeyPem } =
+      await this.ensureValidCertificateAndKey(
+        options.certificatePem,
+        options.privateKeyPem,
+        options.algorithm,
+        options.reason,
+        keyCustody,
+      );
 
-    // 1. Check if PDF already contains our ByteRange placeholder; if not, inject it
+    const descriptor = ALGORITHM_REGISTRY[algorithm];
+    const hashAlgorithm = descriptor.digestAlgorithm;
+    const usePqcLayout = isPostQuantumAlgorithm(algorithm);
+    const placeholderHexLength = usePqcLayout
+      ? PQC_PLACEHOLDER_HEX_LEN
+      : CLASSICAL_PLACEHOLDER_HEX_LEN;
+
     const inputBuffer = Buffer.isBuffer(options.pdfBytes)
       ? options.pdfBytes
       : Buffer.from(options.pdfBytes);
 
+    let rawBuffer: Buffer;
     if (!inputBuffer.includes(Buffer.from(BYTE_RANGE_PLACEHOLDER, 'latin1'))) {
       const pdfDoc = await PDFDocument.load(inputBuffer);
       await this.addSignaturePlaceholder(pdfDoc, {
         reason: options.reason,
         contactInfo: options.contactInfo,
         signingTime: options.signingTime,
+        placeholderHexLength,
+        subFilter: usePqcLayout ? 'ETSI.CAdES.detached' : 'adbe.pkcs7.detached',
       });
       const savedBytes = await pdfDoc.save({ useObjectStreams: false });
       rawBuffer = Buffer.from(savedBytes);
@@ -185,7 +275,6 @@ export class PdfSignerEngine {
       rawBuffer = Buffer.from(inputBuffer);
     }
 
-    // 2. Locate /ByteRange and /Contents positions
     const byteRangeIdx = rawBuffer.indexOf(Buffer.from(BYTE_RANGE_PLACEHOLDER, 'latin1'));
     if (byteRangeIdx === -1) {
       throw new Error('Failed to find ByteRange placeholder in PDF.');
@@ -202,10 +291,8 @@ export class PdfSignerEngine {
     if (hexEnd === -1) {
       throw new Error('Failed to find closing bracket for Contents placeholder.');
     }
+    const availableHexLen = hexEnd - hexStart;
 
-    // ByteRanges:
-    // Range 1: 0 to opening '<'
-    // Range 2: from char after '>' to EOF
     const range1Start = 0;
     const range1Len = contentsIdx + '/Contents '.length;
     const range2Start = hexEnd + 1;
@@ -218,59 +305,49 @@ export class PdfSignerEngine {
       range2Len,
     ];
 
-    // 3. Replace ByteRange placeholder in-place with exact spaces to maintain offsets
     const formattedRangeStr = `/ByteRange [ ${actualByteRange.join(' ')} ]`;
     if (formattedRangeStr.length > BYTE_RANGE_PLACEHOLDER.length) {
       throw new Error('Formatted ByteRange exceeds reserved placeholder length.');
     }
     const paddedRangeStr = formattedRangeStr.padEnd(BYTE_RANGE_PLACEHOLDER.length, ' ');
-    (rawBuffer as any).write(paddedRangeStr, byteRangeIdx, 'latin1');
+    rawBuffer.write(paddedRangeStr, byteRangeIdx, 'latin1');
 
-    // 4. Extract the exact signed byte range buffers
     const signedDataBuffer = Buffer.concat([
       rawBuffer.subarray(range1Start, range1Start + range1Len),
       rawBuffer.subarray(range2Start, range2Start + range2Len),
     ]);
 
-    // 5. Build PKCS#7 SignedData using forge
-    const { forgeCert, forgeKey } = this.ensureValidCertificate(
-      options.certificatePem,
-      options.privateKeyPem,
-      options.reason,
+    const messageDigestBytes = await digestWithWebCrypto(
+      hashAlgorithm,
+      new Uint8Array(signedDataBuffer),
     );
-
-    const p7 = forge.pkcs7.createSignedData();
-    p7.content = forge.util.createBuffer((signedDataBuffer as any).toString('binary'));
-    p7.addCertificate(forgeCert);
-
+    const certSha256Bytes = await digestWithWebCrypto('SHA-256', certificateDer);
     const signingDate = options.signingTime || new Date();
 
-    p7.addSigner({
-      key: forgeKey,
-      certificate: forgeCert,
-      digestAlgorithm: forge.pki.oids.sha256,
-      authenticatedAttributes: [
-        { type: forge.pki.oids.contentType, value: forge.pki.oids.data },
-        { type: forge.pki.oids.signingTime, value: signingDate },
-        {
-          type: forge.pki.oids.messageDigest,
-          value: '',
-        },
-      ],
-    } as any);
+    const { signedAttrsImplicitDer, signedAttrsSetDer } = buildCmsSignedAttributes({
+      messageDigest: messageDigestBytes,
+      signingTime: signingDate,
+      certSha256: certSha256Bytes,
+    });
 
-    p7.sign({ detached: true });
+    // Cryptographic signature over DER SET OF SignedAttributes (RFC 5652 / RFC 9882)
+    const signatureValueBytes = await keyCustody.signBytes(
+      algorithm,
+      privateKeyPem,
+      signedAttrsSetDer,
+      { hashAlgorithm },
+    );
 
-    // Extract raw signature value bytes from SignerInfo for RFC 3161 PAdES-T timestamping
-    const rawSigString = ((p7 as any).signers?.[0] as any)?.signature || '';
-    const signatureValueBytes = Buffer.from(rawSigString, 'binary');
+    // Timestamp the actual digital signature value bytes (ETSI EN 319 142 PAdES-T)
+    let tsaTokenBytes: Uint8Array | null = options.tsaTokenBytes
+      ? new Uint8Array(options.tsaTokenBytes)
+      : null;
 
-    let tsaTokenBytes = options.tsaTokenBytes || null;
     if (options.requestTimestamp && signatureValueBytes.length > 0) {
       try {
-        const dynamicToken = await options.requestTimestamp(new Uint8Array(signatureValueBytes));
+        const dynamicToken = await options.requestTimestamp(signatureValueBytes);
         if (dynamicToken) {
-          tsaTokenBytes = dynamicToken;
+          tsaTokenBytes = new Uint8Array(dynamicToken);
         }
       } catch (tsaErr) {
         console.warn(
@@ -280,83 +357,40 @@ export class PdfSignerEngine {
       }
     }
 
-    const asn1 = p7.toAsn1();
+    const cmsDer = buildCmsSignedData({
+      digestAlgorithm: hashAlgorithm,
+      signatureAlgorithm: algorithm,
+      signerCertDer: certificateDer,
+      signedAttrsImplicitDer,
+      signatureBytes: signatureValueBytes,
+      timestampTokenDer: tsaTokenBytes,
+    });
 
-    // 6. Embed RFC 3161 Timestamp Token in unauthenticatedAttributes if provided (OID 1.2.840.113549.1.9.16.2.14)
-    if (tsaTokenBytes && tsaTokenBytes.length > 0) {
-      try {
-        const tsaBuf = Buffer.isBuffer(tsaTokenBytes) ? tsaTokenBytes : Buffer.from(tsaTokenBytes);
-        let tsTokenAsn1 = forge.asn1.fromDer(forge.util.createBuffer(tsaBuf.toString('binary')));
-
-        // If a full TimeStampResp was provided, extract the inner TimeStampToken (ContentInfo)
-        if (
-          tsTokenAsn1.type === forge.asn1.Type.SEQUENCE &&
-          Array.isArray(tsTokenAsn1.value) &&
-          tsTokenAsn1.value.length === 2 &&
-          tsTokenAsn1.value[0]?.type === forge.asn1.Type.SEQUENCE &&
-          tsTokenAsn1.value[1]?.type === forge.asn1.Type.SEQUENCE
-        ) {
-          tsTokenAsn1 = tsTokenAsn1.value[1];
-        }
-
-        const timeStampAttr = forge.asn1.create(
-          forge.asn1.Class.UNIVERSAL,
-          forge.asn1.Type.SEQUENCE,
-          true,
-          [
-            forge.asn1.create(
-              forge.asn1.Class.UNIVERSAL,
-              forge.asn1.Type.OID,
-              false,
-              forge.asn1.oidToDer('1.2.840.113549.1.9.16.2.14').getBytes(),
-            ),
-            forge.asn1.create(forge.asn1.Class.UNIVERSAL, forge.asn1.Type.SET, true, [tsTokenAsn1]),
-          ],
-        );
-
-        const unauthAttrs = forge.asn1.create(forge.asn1.Class.CONTEXT_SPECIFIC, 1, true, [
-          timeStampAttr,
-        ]);
-
-        const signedData = (asn1 as any).value[1].value[0];
-        const signerInfos = signedData.value[signedData.value.length - 1];
-        if (signerInfos && signerInfos.value && signerInfos.value[0]) {
-          signerInfos.value[0].value.push(unauthAttrs);
-        }
-      } catch (tsaErr) {
-        console.warn(
-          '[PDF_SIGNER] Could not embed RFC 3161 timestamp in PKCS#7:',
-          (tsaErr as Error).message,
-        );
-      }
-    }
-
-    // 7. Convert DER to hex
-    const der = forge.asn1.toDer(asn1).getBytes();
-    const hexSignature = Buffer.from(der, 'binary').toString('hex');
-
-    if (hexSignature.length > CONTENTS_PLACEHOLDER_HEX_LEN) {
+    const hexSignature = bytesToHex(cmsDer);
+    if (hexSignature.length > availableHexLen) {
       throw new Error(
-        `Generated signature (${hexSignature.length} hex chars) exceeds placeholder length (${CONTENTS_PLACEHOLDER_HEX_LEN}).`,
+        `Generated signature (${hexSignature.length} hex chars) exceeds placeholder length (${availableHexLen}).`,
       );
     }
 
-    // 8. Replace placeholder in /Contents <...> with hex signature padded with trailing zeros
-    const paddedHex = hexSignature.padEnd(CONTENTS_PLACEHOLDER_HEX_LEN, '0');
-    (rawBuffer as any).write(paddedHex, hexStart, 'latin1');
+    const paddedHex = hexSignature.padEnd(availableHexLen, '0');
+    rawBuffer.write(paddedHex, hexStart, 'latin1');
 
     const finalBytes = new Uint8Array(rawBuffer);
-    const finalDocumentHash = (
-      crypto.createHash('sha256').update(rawBuffer).digest() as any
-    ).toString('hex');
+    const finalDocumentHash = bytesToHex(await digestWithWebCrypto('SHA-256', finalBytes));
 
     return {
       signedPdfBytes: finalBytes,
-      signedPdfBase64: (rawBuffer as any).toString('base64'),
+      signedPdfBase64: bytesToBase64(finalBytes),
       documentHash: finalDocumentHash,
+      signedBytesDigestHex: bytesToHex(messageDigestBytes),
+      hashAlgorithm,
+      algorithm,
+      certificatePem,
       byteRange: actualByteRange,
       hexSignatureLength: hexSignature.length,
-      signatureValueBytes: new Uint8Array(signatureValueBytes),
+      signatureValueBytes,
+      signatureValueBase64: bytesToBase64(signatureValueBytes),
     };
   }
 }

@@ -4,7 +4,14 @@ import { generateId, sha256 } from '../utils/crypto.js';
 import { KeyCustodyService, KeyAlgorithm } from './key-custody-service.js';
 import { AuditService } from './audit-service.js';
 import { NotFoundError, ValidationError } from '../utils/errors.js';
-import forge from 'node-forge';
+import {
+  buildX509TbsCertificate,
+  derToPem,
+  finalizeX509Certificate,
+  hexToBytes,
+  pemToDer,
+} from '../crypto/asn1.js';
+import { isPostQuantumAlgorithm, normalizeAlgorithmId } from '../crypto/oids.js';
 
 export interface GenerateSelfSignedInput {
   name: string;
@@ -17,6 +24,8 @@ export interface GenerateSelfSignedInput {
   state?: string;
   locality?: string;
   email?: string;
+  tsaUrl?: string;
+  padesLevel?: string;
   setAsDefault?: boolean;
 }
 
@@ -30,21 +39,42 @@ export interface UploadByoCertificateInput {
   setAsDefault?: boolean;
 }
 
+/** Strips sensitive custody fields before returning certificate records to callers/APIs. */
+export function sanitizeCertificateRecord<T extends Record<string, any>>(
+  cert: T,
+): Omit<T, 'encryptedPrivateKey'> {
+  if (!cert) return cert;
+  const { encryptedPrivateKey: _omitted, ...safe } = cert;
+  return safe;
+}
+
 export class CertificateService {
   constructor(
     private readonly prisma: PrismaClient,
     private readonly keyCustodyService: KeyCustodyService,
     private readonly auditService: AuditService,
     private readonly signingClient = new SigningClient(),
+    private readonly masterKey?: string,
   ) {}
 
   /** Finds a tenant certificate or provisions a durable default in the signing boundary. */
-  async getOrCreateDefaultCertificate(organisationId: string, userId: string) {
+  async getOrCreateDefaultCertificate(
+    organisationId: string,
+    userId: string,
+    preferredAlgorithm?: KeyAlgorithm,
+  ) {
     const now = new Date();
     const defaultCertificate = await this.prisma.signingCertificate.findFirst({
       where: { organisationId, isDefault: true, deletedAt: null },
     });
     if (defaultCertificate) {
+      const normalizedDesired = preferredAlgorithm
+        ? normalizeAlgorithmId(preferredAlgorithm)
+        : null;
+      const matchesDesired =
+        !normalizedDesired ||
+        normalizeAlgorithmId(defaultCertificate.algorithm) === normalizedDesired;
+
       if (defaultCertificate.validTo && defaultCertificate.validTo <= now) {
         if (defaultCertificate.status === 'ACTIVE') {
           await this.prisma.signingCertificate.update({
@@ -52,39 +82,62 @@ export class CertificateService {
             data: { status: 'EXPIRED' },
           });
         }
-      } else if (defaultCertificate.status === 'ACTIVE') {
-        return defaultCertificate;
+      } else if (defaultCertificate.status === 'ACTIVE' && matchesDesired) {
+        return sanitizeCertificateRecord(defaultCertificate);
       }
     }
 
+    const activeWhere: Record<string, any> = {
+      organisationId,
+      deletedAt: null,
+      status: 'ACTIVE',
+      validTo: { gt: now },
+    };
+    if (preferredAlgorithm) {
+      activeWhere.algorithm = preferredAlgorithm;
+    }
+
     const certificate = await this.prisma.signingCertificate.findFirst({
-      where: {
-        organisationId,
-        deletedAt: null,
-        status: 'ACTIVE',
-        validTo: { gt: now },
-      },
+      where: activeWhere,
       orderBy: { createdAt: 'desc' },
     });
     if (certificate) {
-      await this.prisma.signingCertificate.update({
-        where: { id: certificate.id },
-        data: { isDefault: true },
+      if (!preferredAlgorithm) {
+        await this.prisma.signingCertificate.update({
+          where: { id: certificate.id },
+          data: { isDefault: true },
+        });
+        return sanitizeCertificateRecord({ ...certificate, isDefault: true });
+      }
+      return sanitizeCertificateRecord(certificate);
+    }
+
+    let algorithmToCreate: KeyAlgorithm = preferredAlgorithm || 'ML_DSA_65';
+    if (!preferredAlgorithm && (this.prisma as any).organisation?.findUnique) {
+      const orgPref = await this.prisma.organisation.findUnique({
+        where: { id: organisationId },
+        select: { preferredSigningAlgorithm: true } as any,
       });
-      return { ...certificate, isDefault: true };
+      const resolved = (orgPref as any)?.preferredSigningAlgorithm
+        ? normalizeAlgorithmId((orgPref as any).preferredSigningAlgorithm)
+        : null;
+      if (resolved) algorithmToCreate = resolved;
     }
 
     return (
       await this.generateSelfSigned(organisationId, userId, {
-        name: 'Default Signing Certificate',
+        name: isPostQuantumAlgorithm(algorithmToCreate)
+          ? `Default ${algorithmToCreate.replace(/_/g, '-')} PQC Certificate`
+          : 'Default Signing Certificate',
+        algorithm: algorithmToCreate,
         validityDays: 730,
-        setAsDefault: true,
+        setAsDefault: !preferredAlgorithm,
       })
     ).certificate;
   }
 
   /**
-   * Generates a new self-signed X.509 certificate for an organisation (FR-012.002).
+   * Generates a new self-signed X.509 / PQC certificate for an organisation (FR-012.002).
    */
   async generateSelfSigned(
     organisationId: string,
@@ -100,17 +153,25 @@ export class CertificateService {
     if (!org) throw new NotFoundError('Organisation not found.');
     const id = generateId();
 
-    let algorithm = input.algorithm || 'RSA_2048';
+    let algorithm: KeyAlgorithm =
+      normalizeAlgorithmId(input.algorithm || 'ML_DSA_65') || 'ML_DSA_65';
     let certificatePem: string;
+    let publicKeyPem: string | null = null;
+    let encryptedPrivateKey: string | null = null;
+    let keyStorageMode = 'ENVELOPE_AES_GCM';
     let serialNumber: string;
     let subjectDn: string;
     let issuerDn: string;
     let validFrom: Date;
     let validTo: Date;
     let pkcs11KeyId = id;
-    const padesLevel = 'B_B';
+    const keyVersion = 1;
+    const padesLevel = input.padesLevel || 'B_T';
 
-    if (this.signingClient.configured) {
+    const useExternalSigningService =
+      this.signingClient.configured && !isPostQuantumAlgorithm(algorithm);
+
+    if (useExternalSigningService) {
       const material = await this.signingClient.certificate({
         organisationId,
         certificateId: id,
@@ -125,43 +186,76 @@ export class CertificateService {
         locality: input.locality,
         email: input.email,
       });
-      algorithm = material.algorithm as KeyAlgorithm;
+      algorithm = (normalizeAlgorithmId(material.algorithm) || material.algorithm) as KeyAlgorithm;
       certificatePem = material.certificatePem;
       serialNumber = material.serialNumber;
       subjectDn = material.subjectDn;
       issuerDn = material.issuerDn;
       validFrom = new Date(material.validFrom);
       validTo = new Date(material.validTo);
+      keyStorageMode = 'EXTERNAL_HSM';
     } else {
       const validityDays = input.validityDays || 365;
-      const keyPair = await this.keyCustodyService.generateKeyPair(algorithm);
+      const keyPair = await this.keyCustodyService.generateKeyPair(algorithm, { keyVersion });
       pkcs11KeyId = keyPair.keyId;
+      publicKeyPem = keyPair.publicKeyPem;
+      encryptedPrivateKey = await this.keyCustodyService.encryptPrivateKeyForStorage(
+        keyPair.privateKeyPem,
+        {
+          organisationId,
+          keyId: keyPair.keyId,
+          algorithm,
+          keyVersion,
+        },
+        this.masterKey,
+      );
+
       validFrom = new Date();
       validTo = new Date(validFrom.getTime() + validityDays * 24 * 60 * 60 * 1000);
       serialNumber = `0x${generateId().replace(/-/g, '').substring(0, 16)}`;
 
-      const dnParts: string[] = [];
       const cn = input.commonName?.trim() || input.name?.trim() || `${org.name} Document Signing`;
-      dnParts.push(`CN=${cn}`);
-      const o = input.organization?.trim() || org.name;
-      if (o) dnParts.push(`O=${o}`);
-      if (input.organizationUnit?.trim()) dnParts.push(`OU=${input.organizationUnit.trim()}`);
-      if (input.locality?.trim()) dnParts.push(`L=${input.locality.trim()}`);
+      const orgName = input.organization?.trim() || org.name;
+      const country = input.country?.trim() || 'US';
+
+      const dnParts: string[] = [];
+      dnParts.push(`C=${country}`);
       if (input.state?.trim()) dnParts.push(`ST=${input.state.trim()}`);
-      dnParts.push(`C=${input.country?.trim() || 'US'}`);
+      if (input.locality?.trim()) dnParts.push(`L=${input.locality.trim()}`);
+      if (orgName) dnParts.push(`O=${orgName}`);
+      if (input.organizationUnit?.trim()) dnParts.push(`OU=${input.organizationUnit.trim()}`);
+      dnParts.push(`CN=${cn}`);
       if (input.email?.trim()) dnParts.push(`EMAIL=${input.email.trim()}`);
 
       subjectDn = dnParts.join(', ');
       issuerDn = subjectDn;
-      certificatePem = this.createSelfSignedCertificatePem(
-        subjectDn,
-        issuerDn,
-        keyPair.publicKeyPem,
-        serialNumber,
+
+      const serialHex = serialNumber.replace(/^0x/i, '');
+      const tbsDer = buildX509TbsCertificate({
+        serialNumberBytes: hexToBytes(serialHex.length % 2 === 0 ? serialHex : `0${serialHex}`),
+        signatureAlgorithm: algorithm,
+        subject: {
+          commonName: cn,
+          organization: orgName,
+          organizationUnit: input.organizationUnit?.trim() || undefined,
+          locality: input.locality?.trim() || undefined,
+          state: input.state?.trim() || undefined,
+          country,
+          email: input.email?.trim() || undefined,
+        },
         validFrom,
         validTo,
+        spkiDer: pemToDer(keyPair.publicKeyPem),
+        isCa: true,
+      });
+
+      const certSig = await this.keyCustodyService.signBytes(
+        algorithm,
         keyPair.privateKeyPem,
+        tbsDer,
       );
+      const certDer = finalizeX509Certificate(tbsDer, algorithm, certSig);
+      certificatePem = derToPem(certDer, 'CERTIFICATE');
     }
 
     const activeDefault = await this.prisma.signingCertificate.findFirst({
@@ -175,28 +269,56 @@ export class CertificateService {
       });
     }
 
+    const keyFingerprint = await sha256(certificatePem);
+
+    const createData: Record<string, any> = {
+      id,
+      organisationId,
+      name: input.name.trim(),
+      type: 'SELF_SIGNED',
+      algorithm,
+      keyVersion,
+      certificatePem,
+      chainPem: null,
+      publicKeyPem,
+      encryptedPrivateKey,
+      keyStorageMode,
+      pkcs11KeyId,
+      keyFingerprint,
+      serialNumber,
+      subjectDn,
+      issuerDn,
+      validFrom,
+      validTo,
+      isDefault,
+      status: 'ACTIVE',
+      tsaUrl: input.tsaUrl || null,
+      padesLevel,
+      createdBy: userId,
+    };
+
     const certificate = await this.prisma.signingCertificate.create({
-      data: {
-        id,
-        organisationId,
-        name: input.name.trim(),
-        type: 'SELF_SIGNED',
-        algorithm,
-        certificatePem,
-        chainPem: null,
-        pkcs11KeyId,
-        keyFingerprint: await sha256(certificatePem),
-        serialNumber,
-        subjectDn,
-        issuerDn,
-        validFrom,
-        validTo,
-        isDefault,
-        status: 'ACTIVE',
-        padesLevel,
-        createdBy: userId,
-      },
+      data: createData as any,
     });
+
+    if ((this.prisma as any).signingKeyVersion?.create && publicKeyPem) {
+      await (this.prisma as any).signingKeyVersion.create({
+        data: {
+          id: generateId(),
+          organisationId,
+          certificateId: certificate.id,
+          keyId: pkcs11KeyId,
+          algorithm,
+          keyVersion,
+          publicKeyPem,
+          keyFingerprint,
+          encryptedPrivateKey,
+          keyStorageMode,
+          status: 'ACTIVE',
+        },
+      });
+    }
+
     await this.auditService.log({
       organisationId,
       userId,
@@ -209,11 +331,132 @@ export class CertificateService {
         certificateId: id,
         name: certificate.name,
         type: 'SELF_SIGNED',
+        algorithm,
+        keyVersion,
+        keyId: pkcs11KeyId,
         fingerprint: certificate.keyFingerprint,
       },
     });
+
     // Custody never exports private keys into API responses.
-    return { certificate };
+    return { certificate: sanitizeCertificateRecord(certificate) };
+  }
+
+  /**
+   * Rotates the signing key pair on an existing certificate while retaining old key versions for verification.
+   */
+  async rotateCertificateKey(
+    organisationId: string,
+    userId: string,
+    certificateId: string,
+    ipAddress?: string,
+    userAgent?: string,
+  ) {
+    const cert = await this.prisma.signingCertificate.findFirst({
+      where: { id: certificateId, organisationId, deletedAt: null },
+    });
+    if (!cert) throw new NotFoundError('Certificate not found.');
+
+    const algorithm = normalizeAlgorithmId(cert.algorithm) || 'ML_DSA_65';
+    const nextVersion = ((cert as any).keyVersion || 1) + 1;
+    const keyPair = await this.keyCustodyService.generateKeyPair(algorithm, {
+      keyVersion: nextVersion,
+    });
+
+    const encryptedPrivateKey = await this.keyCustodyService.encryptPrivateKeyForStorage(
+      keyPair.privateKeyPem,
+      {
+        organisationId,
+        keyId: keyPair.keyId,
+        algorithm,
+        keyVersion: nextVersion,
+      },
+      this.masterKey,
+    );
+
+    const validFrom = new Date();
+    const validTo = new Date(validFrom.getTime() + 730 * 24 * 60 * 60 * 1000);
+    const serialNumber = `0x${generateId().replace(/-/g, '').substring(0, 16)}`;
+    const serialHex = serialNumber.replace(/^0x/i, '');
+
+    const tbsDer = buildX509TbsCertificate({
+      serialNumberBytes: hexToBytes(serialHex.length % 2 === 0 ? serialHex : `0${serialHex}`),
+      signatureAlgorithm: algorithm,
+      subject: { commonName: cert.name },
+      validFrom,
+      validTo,
+      spkiDer: pemToDer(keyPair.publicKeyPem),
+      isCa: true,
+    });
+    const certSig = await this.keyCustodyService.signBytes(
+      algorithm,
+      keyPair.privateKeyPem,
+      tbsDer,
+    );
+    const certificatePem = derToPem(
+      finalizeX509Certificate(tbsDer, algorithm, certSig),
+      'CERTIFICATE',
+    );
+    const keyFingerprint = await sha256(certificatePem);
+
+    if ((this.prisma as any).signingKeyVersion?.updateMany) {
+      await (this.prisma as any).signingKeyVersion.updateMany({
+        where: { certificateId: cert.id, status: 'ACTIVE' },
+        data: { status: 'RETIRED' },
+      });
+    }
+
+    const updated = await this.prisma.signingCertificate.update({
+      where: { id: cert.id },
+      data: {
+        keyVersion: nextVersion,
+        pkcs11KeyId: keyPair.keyId,
+        publicKeyPem: keyPair.publicKeyPem,
+        encryptedPrivateKey,
+        certificatePem,
+        keyFingerprint,
+        serialNumber,
+        validFrom,
+        validTo,
+        keyStorageMode: 'ENVELOPE_AES_GCM',
+      } as any,
+    });
+
+    if ((this.prisma as any).signingKeyVersion?.create) {
+      await (this.prisma as any).signingKeyVersion.create({
+        data: {
+          id: generateId(),
+          organisationId,
+          certificateId: cert.id,
+          keyId: keyPair.keyId,
+          algorithm,
+          keyVersion: nextVersion,
+          publicKeyPem: keyPair.publicKeyPem,
+          keyFingerprint,
+          encryptedPrivateKey,
+          keyStorageMode: 'ENVELOPE_AES_GCM',
+          status: 'ACTIVE',
+        },
+      });
+    }
+
+    await this.auditService.log({
+      organisationId,
+      userId,
+      action: 'CERTIFICATE_KEY_ROTATED',
+      resourceType: 'signing_certificate',
+      resourceId: cert.id,
+      metadata: {
+        certificateId: cert.id,
+        algorithm,
+        keyVersion: nextVersion,
+        keyId: keyPair.keyId,
+      },
+      ipAddress,
+      userAgent,
+    });
+
+    return sanitizeCertificateRecord(updated);
   }
 
   /**
@@ -227,14 +470,55 @@ export class CertificateService {
     userAgent?: string,
   ) {
     const id = generateId();
-    const material = await this.signingClient.certificate({
-      organisationId,
-      certificateId: id,
-      selfSigned: false,
-      privateKeyPem: input.privateKeyPem,
-      certificatePem: input.certificatePem,
-      chainPem: input.chainPem,
-    });
+    const normalizedInputAlg = input.algorithm ? normalizeAlgorithmId(input.algorithm) : null;
+    const isPqc = normalizedInputAlg ? isPostQuantumAlgorithm(normalizedInputAlg) : false;
+
+    let algorithm: string = normalizedInputAlg || 'RSA_2048';
+    let certificatePem = input.certificatePem;
+    let serialNumber = `0x${generateId().replace(/-/g, '').substring(0, 16)}`;
+    let subjectDn = `CN=${input.name.trim()}`;
+    let issuerDn = subjectDn;
+    let validFrom = new Date();
+    let validTo = new Date(validFrom.getTime() + 365 * 24 * 60 * 60 * 1000);
+    let publicKeyPem: string | null = null;
+    let encryptedPrivateKey: string | null = null;
+    let keyStorageMode = 'EXTERNAL_HSM';
+
+    if (this.signingClient.configured && !isPqc) {
+      const material = await this.signingClient.certificate({
+        organisationId,
+        certificateId: id,
+        selfSigned: false,
+        privateKeyPem: input.privateKeyPem,
+        certificatePem: input.certificatePem,
+        chainPem: input.chainPem,
+      });
+      algorithm = material.algorithm;
+      certificatePem = material.certificatePem;
+      serialNumber = material.serialNumber;
+      subjectDn = material.subjectDn;
+      issuerDn = material.issuerDn;
+      validFrom = new Date(material.validFrom);
+      validTo = new Date(material.validTo);
+    } else if (input.privateKeyPem) {
+      encryptedPrivateKey = await this.keyCustodyService.encryptPrivateKeyForStorage(
+        input.privateKeyPem,
+        {
+          organisationId,
+          keyId: id,
+          algorithm,
+          keyVersion: 1,
+        },
+        this.masterKey,
+      );
+      keyStorageMode = 'ENVELOPE_AES_GCM';
+    }
+
+    const detectedAlg = this.keyCustodyService.identifyAlgorithm(certificatePem);
+    if (detectedAlg) {
+      algorithm = detectedAlg;
+    }
+
     const activeDefault = await this.prisma.signingCertificate.findFirst({
       where: { organisationId, isDefault: true, deletedAt: null, status: 'ACTIVE' },
     });
@@ -252,22 +536,26 @@ export class CertificateService {
         organisationId,
         name: input.name.trim(),
         type: 'BYO',
-        algorithm: material.algorithm,
-        certificatePem: material.certificatePem,
+        algorithm,
+        keyVersion: 1,
+        certificatePem,
         chainPem: input.chainPem || null,
+        publicKeyPem,
+        encryptedPrivateKey,
+        keyStorageMode,
         pkcs11KeyId: id,
-        keyFingerprint: await sha256(material.certificatePem),
-        serialNumber: material.serialNumber,
-        subjectDn: material.subjectDn,
-        issuerDn: material.issuerDn,
-        validFrom: new Date(material.validFrom),
-        validTo: new Date(material.validTo),
+        keyFingerprint: await sha256(certificatePem),
+        serialNumber,
+        subjectDn,
+        issuerDn,
+        validFrom,
+        validTo,
         isDefault,
         status: 'ACTIVE',
         padesLevel: input.tsaUrl ? 'B_T' : 'B_B',
         tsaUrl: input.tsaUrl || null,
         createdBy: userId,
-      },
+      } as any,
     });
     await this.auditService.log({
       organisationId,
@@ -279,12 +567,13 @@ export class CertificateService {
         certificateId: id,
         name: cert.name,
         type: 'BYO',
+        algorithm,
         fingerprint: cert.keyFingerprint,
       },
       ipAddress,
       userAgent,
     });
-    return cert;
+    return sanitizeCertificateRecord(cert);
   }
 
   /**
@@ -300,10 +589,11 @@ export class CertificateService {
       },
       data: { status: 'EXPIRED' },
     });
-    return this.prisma.signingCertificate.findMany({
+    const certs = await this.prisma.signingCertificate.findMany({
       where: { organisationId, deletedAt: null },
       orderBy: [{ isDefault: 'desc' }, { createdAt: 'desc' }],
     });
+    return certs.map((c) => sanitizeCertificateRecord(c));
   }
 
   /**
@@ -318,7 +608,7 @@ export class CertificateService {
       throw new NotFoundError('Certificate not found.');
     }
 
-    return cert;
+    return sanitizeCertificateRecord(cert);
   }
 
   /**
@@ -368,7 +658,7 @@ export class CertificateService {
       userAgent,
     });
 
-    return updated;
+    return sanitizeCertificateRecord(updated);
   }
 
   /**
@@ -397,6 +687,13 @@ export class CertificateService {
         isDefault: false,
       },
     });
+
+    if ((this.prisma as any).signingKeyVersion?.updateMany) {
+      await (this.prisma as any).signingKeyVersion.updateMany({
+        where: { certificateId },
+        data: { status: 'REVOKED' },
+      });
+    }
 
     // If the revoked certificate was the default, automatically promote the most recently created remaining active certificate
     if (cert.isDefault) {
@@ -429,87 +726,5 @@ export class CertificateService {
     });
 
     return { success: true };
-  }
-
-  private createSelfSignedCertificatePem(
-    subjectDn: string,
-    _issuerDn: string,
-    publicKeyPem: string,
-    serialNumber: string,
-    validFrom: Date,
-    validTo: Date,
-    privateKeyPem?: string,
-  ): string {
-    if (privateKeyPem) {
-      try {
-        const forgeKey = forge.pki.privateKeyFromPem(privateKeyPem);
-        const cert = forge.pki.createCertificate();
-        cert.publicKey = forge.pki.setRsaPublicKey(forgeKey.n, forgeKey.e);
-        cert.serialNumber = serialNumber.replace(/^0x/, '');
-        cert.validity.notBefore = validFrom;
-        cert.validity.notAfter = validTo;
-
-        const dnAttrs = subjectDn.split(', ').map((part) => {
-          const [name, ...valParts] = part.split('=');
-          const val = valParts.join('=');
-          const shortName =
-            name === 'CN'
-              ? 'commonName'
-              : name === 'O'
-                ? 'organizationName'
-                : name === 'OU'
-                  ? 'organizationalUnitName'
-                  : name === 'C'
-                    ? 'countryName'
-                    : name === 'L'
-                      ? 'localityName'
-                      : name === 'ST'
-                        ? 'stateOrProvinceName'
-                        : name;
-          return { name: shortName, value: val };
-        });
-
-        cert.setSubject(dnAttrs);
-        cert.setIssuer(dnAttrs);
-        cert.setExtensions([
-          { name: 'basicConstraints', cA: true },
-          {
-            name: 'keyUsage',
-            keyCertSign: true,
-            digitalSignature: true,
-            nonRepudiation: true,
-          },
-          {
-            name: 'extKeyUsage',
-            emailProtection: true,
-            timeStamping: true,
-          },
-        ]);
-
-        cert.sign(forgeKey, forge.md.sha256.create());
-        return forge.pki.certificateToPem(cert);
-      } catch (err) {
-        console.warn(
-          '[CERT_SERVICE] Failed to build forge certificate, falling back:',
-          (err as Error).message,
-        );
-      }
-    }
-
-    const cleanPub = publicKeyPem
-      .replace(/-----BEGIN [^-]+-----/g, '')
-      .replace(/-----END [^-]+-----/g, '')
-      .replace(/\s+/g, '');
-
-    let der = Buffer.from(cleanPub, 'base64');
-    if (der.length > 0 && der[0] !== 0x30) {
-      der = Buffer.concat([
-        Buffer.from([0x30, 0x82, (der.length >> 8) & 0xff, der.length & 0xff]),
-        der,
-      ]);
-    }
-    const b64 = der.toString('base64');
-    const lines = b64.match(/.{1,64}/g) || [b64];
-    return `-----BEGIN CERTIFICATE-----\n${lines.join('\n')}\n-----END CERTIFICATE-----`;
   }
 }

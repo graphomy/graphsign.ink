@@ -939,7 +939,7 @@ export class PdfAssemblyService {
       },
       {
         label: 'Cryptographic Suite',
-        value: `${sealDetails?.algorithm || 'Configured signing profile'} / SHA-256`,
+        value: `${sealDetails?.algorithm || 'ML_DSA_65'} / ${sealDetails?.algorithm?.startsWith('ML_DSA') ? 'SHA-512' : 'SHA-256'}`,
       },
       {
         label: 'TSA Authority',

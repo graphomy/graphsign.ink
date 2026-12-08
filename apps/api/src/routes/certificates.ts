@@ -15,6 +15,9 @@ import {
 import { ValidationError } from '../utils/errors.js';
 import type { Env } from '../index.js';
 
+import { defaultCryptoRegistry } from '../crypto/registry.js';
+import { TSA_PROVIDERS } from '../services/tsa-service.js';
+
 export interface CertificateDeps {
   prisma?: PrismaClient;
   audit?: AuditService;
@@ -34,8 +37,9 @@ export function createCertificateRoutes(deps?: CertificateDeps) {
       keyCustody,
       audit,
       new SigningClient(c.env?.SIGNING_SERVICE_URL, c.env?.SIGNING_SERVICE_TOKEN),
+      c.env?.KEY_CUSTODY_MASTER_KEY,
     );
-    return { prisma, certService };
+    return { prisma, certService, keyCustody };
   }
 
   async function resolveOrg(prisma: PrismaClient, userPayload: any): Promise<string> {
@@ -51,6 +55,17 @@ export function createCertificateRoutes(deps?: CertificateDeps) {
     const firstOrg = await prisma.organisation.findFirst({ select: { id: true } });
     return firstOrg?.id || 'default-org-id';
   }
+
+  // GET /api/v1/certificates/algorithms
+  certs.get('/algorithms', jwtAuth(), requirePermission('certificates:read'), async (c) => {
+    const { keyCustody } = getServices(c);
+    const capabilities = await keyCustody.probeRuntimeCapabilities();
+    return c.json({
+      algorithms: defaultCryptoRegistry.listSupportedAlgorithms(),
+      tsaProviders: Object.values(TSA_PROVIDERS),
+      runtimeCapabilities: capabilities,
+    });
+  });
 
   // GET /api/v1/certificates (FR-012.001, FR-012.002)
   certs.get('/', jwtAuth(), requirePermission('certificates:read'), async (c) => {
@@ -147,6 +162,20 @@ export function createCertificateRoutes(deps?: CertificateDeps) {
 
     const cert = await certService.setDefaultCertificate(orgId, userId, certId, ip, userAgent);
 
+    return c.json(cert, 200);
+  });
+
+  // POST /api/v1/certificates/:id/rotate
+  certs.post('/:id/rotate', jwtAuth(), requirePermission('certificates:manage'), async (c) => {
+    const { certService } = getServices(c);
+    const userPayload = c.get('userPayload') as any;
+    const orgId = userPayload?.orgId;
+    const userId = userPayload?.sub;
+    const certId = c.req.param('id');
+    const ip = c.req.header('x-forwarded-for') || c.req.header('cf-connecting-ip');
+    const userAgent = c.req.header('user-agent');
+
+    const cert = await certService.rotateCertificateKey(orgId, userId, certId, ip, userAgent);
     return c.json(cert, 200);
   });
 

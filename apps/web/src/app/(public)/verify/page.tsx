@@ -43,12 +43,36 @@ interface VerificationReport {
   signedSigners: number;
   sealDetails: {
     algorithm: string;
+    quantumResistant?: boolean;
+    keyId?: string | null;
+    keyVersion?: number;
+    hashAlgorithm?: string;
     padesLevel: string;
     tsaUrl: string | null;
     tsaTimestamp: string | null;
     tsaProvider?: string;
+    timestampAlgorithm?: string | null;
     certificateSubject?: string;
     certificateIssuer?: string;
+  };
+  cryptographicVerification?: {
+    valid: boolean;
+    algorithm: string;
+    standard?: string;
+    quantumResistant: boolean;
+    classification: string;
+    digestAlgorithm: string;
+    digestMatched: boolean;
+    signatureVerified: boolean;
+  };
+  timestampEvidence?: {
+    present: boolean;
+    verified: boolean;
+    provider: string | null;
+    algorithm: string | null;
+    quantumResistant: boolean;
+    timestamp: string | null;
+    note?: string;
   };
   organisationName: string;
   sealedAt: string;
@@ -1171,22 +1195,70 @@ export default function PublicVerifyPage() {
                 Cryptographic Evidence & Timestamp
               </h4>
               <div className="space-y-2 text-xs text-slate-700">
-                <div className="flex justify-between py-1.5 border-b border-slate-200">
+                <div className="flex justify-between py-1.5 border-b border-slate-200 items-center">
                   <span className="text-slate-500">Algorithm:</span>
-                  <span className="font-mono font-semibold text-slate-900">
-                    {report.sealDetails.algorithm}
-                  </span>
+                  <div className="flex items-center gap-2">
+                    <span className="font-mono font-semibold text-slate-900">
+                      {report.sealDetails.algorithm}
+                    </span>
+                    <span
+                      className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
+                        report.sealDetails.quantumResistant ||
+                        report.sealDetails.algorithm.startsWith('ML_DSA') ||
+                        report.sealDetails.algorithm.startsWith('SLH_DSA')
+                          ? 'bg-emerald-50 border border-emerald-200 text-emerald-700'
+                          : 'bg-amber-50 border border-amber-200 text-amber-800'
+                      }`}
+                    >
+                      {report.sealDetails.quantumResistant ||
+                      report.sealDetails.algorithm.startsWith('ML_DSA') ||
+                      report.sealDetails.algorithm.startsWith('SLH_DSA')
+                        ? 'Post-Quantum'
+                        : 'Legacy Classical'}
+                    </span>
+                    {report.sealDetails.keyVersion && (
+                      <span className="font-mono text-[10px] text-slate-500">
+                        (Key v{report.sealDetails.keyVersion})
+                      </span>
+                    )}
+                  </div>
                 </div>
-                <div className="flex justify-between py-1.5 border-b border-slate-200">
+                <div className="flex justify-between py-1.5 border-b border-slate-200 items-center">
                   <span className="text-slate-500">Timestamp Authority:</span>
-                  <span className="font-semibold text-slate-900">
-                    {report.sealDetails.tsaProvider || 'DigiCert RFC 3161 TSA'} (
+                  <span className="font-semibold text-slate-900 text-right">
+                    {report.sealDetails.tsaProvider || 'RFC 3161 TSA'}
+                    {report.sealDetails.timestampAlgorithm
+                      ? ` · ${report.sealDetails.timestampAlgorithm}`
+                      : ''}{' '}
+                    (
                     {report.sealDetails.tsaTimestamp
                       ? new Date(report.sealDetails.tsaTimestamp).toUTCString()
                       : 'Verified'}
                     )
                   </span>
                 </div>
+                {report.cryptographicVerification && (
+                  <div className="flex justify-between py-1.5 border-b border-slate-200">
+                    <span className="text-slate-500">Cryptographic Signature Check:</span>
+                    <span className="font-semibold text-slate-900">
+                      {report.cryptographicVerification.signatureVerified
+                        ? `Verified (${report.cryptographicVerification.digestAlgorithm})`
+                        : 'Failed'}
+                    </span>
+                  </div>
+                )}
+                {report.timestampEvidence && (
+                  <div className="flex justify-between py-1.5 border-b border-slate-200">
+                    <span className="text-slate-500">Historical Timestamp Proof:</span>
+                    <span className="font-semibold text-slate-900">
+                      {report.timestampEvidence.present
+                        ? report.timestampEvidence.verified
+                          ? 'Verified RFC 3161 Token'
+                          : 'Present (Unverified Chain)'
+                        : 'Not Timestamped'}
+                    </span>
+                  </div>
+                )}
                 <div className="flex justify-between py-1.5 border-b border-slate-200">
                   <span className="text-slate-500">Certificate Subject:</span>
                   <span className="font-mono text-slate-800 text-right truncate max-w-xs">

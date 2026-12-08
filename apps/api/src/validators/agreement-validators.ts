@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { SIGNING_ALGORITHM_VALUES } from './certificate-validators.js';
 
 export const ALLOWED_MIME_TYPES = [
   'application/pdf',
@@ -32,6 +33,7 @@ export const createUploadAgreementSchema = z
     fileBase64: z.string().optional(),
     markdownContent: z.string().max(MAX_MARKDOWN_CONTENT_LENGTH).optional(),
     isEncrypted: z.boolean().optional(),
+    signingAlgorithm: z.enum(SIGNING_ALGORITHM_VALUES).optional(),
     tags: z.array(z.string()).optional(),
     metadata: z.record(z.string(), z.unknown()).optional(),
   })
@@ -48,6 +50,7 @@ export const createScratchAgreementSchema = z.object({
     .string()
     .min(1, 'Document markdown content is required')
     .max(MAX_MARKDOWN_CONTENT_LENGTH, 'Markdown content exceeds maximum allowed size (512KB)'),
+  signingAlgorithm: z.enum(SIGNING_ALGORITHM_VALUES).optional(),
   tags: z.array(z.string()).optional(),
   metadata: z.record(z.string(), z.unknown()).optional(),
 });
@@ -60,6 +63,7 @@ export const updateDraftSchema = z.object({
     .string()
     .max(MAX_MARKDOWN_CONTENT_LENGTH, 'Markdown content exceeds maximum allowed size (512KB)')
     .optional(),
+  signingAlgorithm: z.enum(SIGNING_ALGORITHM_VALUES).optional(),
   tags: z.array(z.string()).optional(),
   metadata: z.record(z.string(), z.unknown()).optional(),
 });
