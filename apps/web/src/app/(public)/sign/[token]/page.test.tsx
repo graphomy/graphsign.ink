@@ -82,7 +82,9 @@ describe('SignDocumentPage Component Tests (FR-007 Workflow Engine)', () => {
 
     render(
       <Suspense fallback={<div>Loading test...</div>}>
-        <SignDocumentPage params={{ token: 'token-123' }} />
+        <SignDocumentPage
+          params={{ token: 'token-123' } as unknown as Promise<{ token: string }>}
+        />
       </Suspense>,
     );
 
@@ -132,7 +134,9 @@ describe('SignDocumentPage Component Tests (FR-007 Workflow Engine)', () => {
     global.fetch = mockFetch;
     render(
       <Suspense fallback={<div>Loading test...</div>}>
-        <SignDocumentPage params={{ token: 'token-123' }} />
+        <SignDocumentPage
+          params={{ token: 'token-123' } as unknown as Promise<{ token: string }>}
+        />
       </Suspense>,
     );
     await waitFor(() =>
@@ -226,7 +230,9 @@ describe('SignDocumentPage Component Tests (FR-007 Workflow Engine)', () => {
 
     render(
       <Suspense fallback={<div>Loading test...</div>}>
-        <SignDocumentPage params={{ token: 'token-123' }} />
+        <SignDocumentPage
+          params={{ token: 'token-123' } as unknown as Promise<{ token: string }>}
+        />
       </Suspense>,
     );
 
@@ -344,7 +350,9 @@ describe('SignDocumentPage Component Tests (FR-007 Workflow Engine)', () => {
 
     render(
       <Suspense fallback={<div>Loading test...</div>}>
-        <SignDocumentPage params={{ token: 'token-123' }} />
+        <SignDocumentPage
+          params={{ token: 'token-123' } as unknown as Promise<{ token: string }>}
+        />
       </Suspense>,
     );
 
@@ -501,7 +509,9 @@ describe('SignDocumentPage Component Tests (FR-007 Workflow Engine)', () => {
 
     render(
       <Suspense fallback={<div>Loading test...</div>}>
-        <SignDocumentPage params={{ token: 'token-guest' }} />
+        <SignDocumentPage
+          params={{ token: 'token-guest' } as unknown as Promise<{ token: string }>}
+        />
       </Suspense>,
     );
 
@@ -638,7 +648,9 @@ describe('SignDocumentPage Component Tests (FR-007 Workflow Engine)', () => {
 
     render(
       <Suspense fallback={<div>Loading test...</div>}>
-        <SignDocumentPage params={{ token: 'token-123' }} />
+        <SignDocumentPage
+          params={{ token: 'token-123' } as unknown as Promise<{ token: string }>}
+        />
       </Suspense>,
     );
 
@@ -770,7 +782,9 @@ describe('SignDocumentPage Component Tests (FR-007 Workflow Engine)', () => {
 
     render(
       <Suspense fallback={<div>Loading test...</div>}>
-        <SignDocumentPage params={{ token: 'token-123' }} />
+        <SignDocumentPage
+          params={{ token: 'token-123' } as unknown as Promise<{ token: string }>}
+        />
       </Suspense>,
     );
 
@@ -890,7 +904,9 @@ describe('SignDocumentPage Component Tests (FR-007 Workflow Engine)', () => {
 
     render(
       <Suspense fallback={<div>Loading...</div>}>
-        <SignDocumentPage params={{ token: 'token-test' }} />
+        <SignDocumentPage
+          params={{ token: 'token-test' } as unknown as Promise<{ token: string }>}
+        />
       </Suspense>,
     );
 

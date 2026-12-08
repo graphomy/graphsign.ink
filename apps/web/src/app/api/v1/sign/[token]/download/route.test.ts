@@ -17,7 +17,9 @@ describe('/api/v1/sign/[token]/download route handler', () => {
 
   it('redirects to the backend download URL with status 307 when params is an object', async () => {
     const request = new Request('https://graphsign.ink/api/v1/sign/test-token-123/download');
-    const response = await GET(request, { params: { token: 'test-token-123' } });
+    const response = await GET(request, {
+      params: { token: 'test-token-123' } as unknown as Promise<{ token: string }>,
+    });
 
     expect(response.status).toBe(307);
     expect(response.headers.get('location')).toBe(
@@ -40,7 +42,7 @@ describe('/api/v1/sign/[token]/download route handler', () => {
   it('encodes URI components in the token parameter', async () => {
     const request = new Request('https://graphsign.ink/api/v1/sign/token%20with%20spaces/download');
     const response = await GET(request, {
-      params: { token: 'token with spaces' },
+      params: { token: 'token with spaces' } as unknown as Promise<{ token: string }>,
     });
 
     expect(response.status).toBe(307);

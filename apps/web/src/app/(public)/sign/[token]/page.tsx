@@ -101,15 +101,11 @@ interface AgreementDetails {
   verificationToken?: string;
 }
 
-export default function SignDocumentPage({
-  params,
-}: {
-  params: { token: string } | Promise<{ token: string }>;
-}) {
+export default function SignDocumentPage({ params }: { params: Promise<{ token: string }> }) {
   const resolvedParams =
-    params && typeof params === 'object' && 'then' in params
-      ? use(params as Promise<{ token: string }>)
-      : (params as { token: string });
+    params && typeof (params as unknown as { then?: unknown }).then === 'function'
+      ? use(params)
+      : (params as unknown as { token: string });
   const rawToken = resolvedParams?.token || '';
 
   // Core Data State

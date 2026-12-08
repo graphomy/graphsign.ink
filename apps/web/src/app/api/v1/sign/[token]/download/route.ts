@@ -8,14 +8,8 @@ import { getApiUrl } from '@/lib/api';
  * Public document download redirect handler.
  * Resolves /api/v1/sign/:token/download on the web domain directly to the backend API stream.
  */
-export async function GET(
-  _request: Request,
-  { params }: { params: { token: string } | Promise<{ token: string }> },
-) {
-  const resolvedParams =
-    params && typeof params === 'object' && 'then' in params
-      ? await (params as Promise<{ token: string }>)
-      : (params as { token: string });
+export async function GET(_request: Request, { params }: { params: Promise<{ token: string }> }) {
+  const resolvedParams = await params;
 
   const token = resolvedParams?.token || '';
   const apiUrl = getApiUrl();
