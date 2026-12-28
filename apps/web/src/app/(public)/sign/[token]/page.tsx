@@ -15,7 +15,7 @@ import { ElectronicConsentModal } from '@/components/features/sign/ElectronicCon
 import { SignatureModal, AdoptedSignature } from '@/components/features/sign/SignatureModal';
 import { OtpVerificationModal } from '@/components/features/sign/OtpVerificationModal';
 import { renderMarkdownToHtml } from '@/components/features/agreements/MarkdownEditor';
-import { loadPdfDocument } from '@/lib/pdf-document';
+import { destroyPdfDocument, loadPdfDocument } from '@/lib/pdf-document';
 import { PdfPageCanvas } from '@/components/features/agreements/PdfPageCanvas';
 import type { PDFDocumentProxy } from 'pdfjs-dist';
 import {
@@ -179,7 +179,7 @@ export default function SignDocumentPage({ params }: { params: Promise<{ token: 
       .then((loaded) => {
         document = loaded;
         if (cancelled) {
-          void loaded.destroy();
+          destroyPdfDocument(loaded);
           return;
         }
         setPdfDocument(loaded);
@@ -191,7 +191,7 @@ export default function SignDocumentPage({ params }: { params: Promise<{ token: 
       });
     return () => {
       cancelled = true;
-      if (document) void document.destroy();
+      destroyPdfDocument(document);
     };
   }, [effectivePdfUrl]);
 

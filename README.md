@@ -161,7 +161,7 @@ Configure your environment files:
   JWT_SECRET="your-secure-jwt-secret-at-least-32-chars-long"
   KEY_CUSTODY_MASTER_KEY="your-dedicated-32-char-master-key-for-aes-gcm"
   RESEND_API_KEY="re_your_resend_api_key"
-  EMAIL_FROM="updates@notification.graphsign.ink"
+  EMAIL_FROM="noreply@example.com"
   ```
 - **`apps/web/.env.local`**:
   ```env

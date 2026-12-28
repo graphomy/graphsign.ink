@@ -1,5 +1,5 @@
 'use client';
-import { loadPdfDocument } from '@/lib/pdf-document';
+import { destroyPdfDocument, loadPdfDocument } from '@/lib/pdf-document';
 import { PdfPageCanvas } from './PdfPageCanvas';
 import type { PDFDocumentProxy } from 'pdfjs-dist';
 
@@ -296,7 +296,7 @@ export function DocumentEditorModal({ agreement, onClose, onSuccess }: DocumentE
       .then((loaded) => {
         document = loaded;
         if (cancelled) {
-          void loaded.destroy();
+          destroyPdfDocument(loaded);
           return;
         }
         setPdfDocument(loaded);
@@ -308,7 +308,7 @@ export function DocumentEditorModal({ agreement, onClose, onSuccess }: DocumentE
       });
     return () => {
       cancelled = true;
-      if (document) void document.destroy();
+      destroyPdfDocument(document);
     };
   }, [effectivePdfUrl]);
 
