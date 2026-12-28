@@ -313,7 +313,7 @@ export function createAdminRoutes(deps?: AdminDeps) {
     const userPayload = c.get('userPayload') as any;
     const actorUserId = userPayload?.sub;
 
-    const body = await c.req.json().catch(() => null);
+    const body = await c.req.json<Record<string, any>>().catch(() => null);
     const parsed = overrideOrganisationLimitsSchema.safeParse(body);
     if (!parsed.success) {
       throw new BadRequestError(parsed.error.issues[0]?.message || 'Invalid override payload');
@@ -479,7 +479,7 @@ export function createAdminRoutes(deps?: AdminDeps) {
     const userPayload = c.get('userPayload') as any;
     const actorUserId = userPayload?.sub;
 
-    const body = await c.req.json().catch(() => null);
+    const body = await c.req.json<Record<string, any>>().catch(() => null);
     const parsed = setMaintenanceModeSchema.safeParse(body);
     if (!parsed.success) {
       throw new BadRequestError(parsed.error.issues[0]?.message || 'Invalid maintenance payload');
@@ -508,7 +508,7 @@ export function createAdminRoutes(deps?: AdminDeps) {
     const userPayload = c.get('userPayload') as any;
     const actorUserId = userPayload?.sub;
 
-    const body = await c.req.json().catch(() => null);
+    const body = await c.req.json<Record<string, any>>().catch(() => null);
     const parsed = createFeatureFlagSchema.safeParse(body);
     if (!parsed.success) {
       throw new BadRequestError(parsed.error.issues[0]?.message || 'Invalid feature flag payload');
@@ -528,7 +528,7 @@ export function createAdminRoutes(deps?: AdminDeps) {
     const userPayload = c.get('userPayload') as any;
     const actorUserId = userPayload?.sub;
 
-    const body = await c.req.json().catch(() => null);
+    const body = await c.req.json<Record<string, any>>().catch(() => null);
     const parsed = updateFeatureFlagSchema.safeParse(body);
     if (!parsed.success) {
       throw new BadRequestError(parsed.error.issues[0]?.message || 'Invalid update payload');
@@ -562,7 +562,7 @@ export function createAdminRoutes(deps?: AdminDeps) {
     const userPayload = c.get('userPayload') as any;
     const actorUserId = userPayload?.sub;
 
-    const body = await c.req.json().catch(() => null);
+    const body = await c.req.json<Record<string, any>>().catch(() => null);
     const parsed = setTenantFeatureFlagOverrideSchema.safeParse(body);
     if (!parsed.success) {
       throw new BadRequestError(parsed.error.issues[0]?.message || 'Invalid override payload');
@@ -659,7 +659,7 @@ export function createAdminRoutes(deps?: AdminDeps) {
     const userPayload = c.get('userPayload') as any;
     const actorUserId = userPayload?.sub;
 
-    const body = await c.req.json().catch(() => null);
+    const body = await c.req.json<Record<string, any>>().catch(() => null);
     const parsed = updatePlatformConfigSchema.safeParse({ key, value: body?.value });
 
     if (!parsed.success) {

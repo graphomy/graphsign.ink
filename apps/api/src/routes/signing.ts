@@ -37,6 +37,7 @@ export function createSigningRoutes(deps?: SigningDeps) {
         primaryUrl: c.env?.TSA_PRIMARY_URL || process.env.TSA_PRIMARY_URL,
         fallbackUrl: c.env?.TSA_FALLBACK_URL || process.env.TSA_FALLBACK_URL,
         fallback2Url: c.env?.TSA_FALLBACK2_URL || process.env.TSA_FALLBACK2_URL,
+        beatQuantumCnsaUrl: c.env?.BEATQUANTUM_TSA_URL || process.env.BEATQUANTUM_TSA_URL,
       });
 
     const sealingService = new PadesSealingService(
@@ -45,6 +46,7 @@ export function createSigningRoutes(deps?: SigningDeps) {
       tsa,
       audit,
       new SigningClient(c.env?.SIGNING_SERVICE_URL, c.env?.SIGNING_SERVICE_TOKEN),
+      c.env?.KEY_CUSTODY_MASTER_KEY || c.env?.JWT_SECRET,
     );
     const verificationService = new VerificationService(
       prisma,
@@ -66,7 +68,7 @@ export function createSigningRoutes(deps?: SigningDeps) {
     const orgId = userPayload?.orgId;
     const userId = userPayload?.sub;
     const agreementId = c.req.param('agreementId');
-    const body = await c.req.json().catch(() => ({}));
+    const body = await c.req.json<Record<string, any>>().catch(() => ({}) as Record<string, any>);
     const parseResult = sealAgreementSchema.safeParse(body);
 
     if (!parseResult.success) {
@@ -81,6 +83,8 @@ export function createSigningRoutes(deps?: SigningDeps) {
       organisationId: orgId,
       userId,
       certificateId: parseResult.data.certificateId,
+      algorithm: parseResult.data.algorithm,
+      tsaProviderId: parseResult.data.tsaProviderId,
       pdfData: parseResult.data.pdfData,
       ipAddress: ip,
       userAgent,
@@ -96,7 +100,7 @@ export function createSigningRoutes(deps?: SigningDeps) {
     const userPayload = c.get('userPayload') as any;
     const orgId = userPayload?.orgId;
     const userId = userPayload?.sub;
-    const body = await c.req.json().catch(() => ({}));
+    const body = await c.req.json<Record<string, any>>().catch(() => ({}) as Record<string, any>);
     const parseResult = batchSealSchema.safeParse(body);
 
     if (!parseResult.success) {
@@ -121,7 +125,7 @@ export function createSigningRoutes(deps?: SigningDeps) {
   // POST /api/v1/signing/verify (FR-012.005 / INK-130)
   signing.post('/verify', jwtAuth(), async (c) => {
     const { verificationService } = getServices(c);
-    const body = await c.req.json().catch(() => ({}));
+    const body = await c.req.json<Record<string, any>>().catch(() => ({}) as Record<string, any>);
 
     if (body.token) {
       const report = await verificationService.verifyByToken(body.token);

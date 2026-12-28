@@ -55,7 +55,7 @@ export function createCscRoutes(deps?: CscDeps) {
     const { cscService } = getServices(c);
     const userPayload = c.get('userPayload') as any;
     const orgId = userPayload?.orgId;
-    const body = await c.req.json().catch(() => ({}));
+    const body = await c.req.json<any>().catch(() => ({}) as any);
     const result = await cscService.listCredentials(orgId, body);
     return c.json(result, 200);
   });
@@ -65,7 +65,7 @@ export function createCscRoutes(deps?: CscDeps) {
     const { cscService } = getServices(c);
     const userPayload = c.get('userPayload') as any;
     const orgId = userPayload?.orgId;
-    const body = await c.req.json().catch(() => ({}));
+    const body = await c.req.json<any>().catch(() => ({}) as any);
     const result = await cscService.getCredentialInfo(orgId, body);
     return c.json(result, 200);
   });
@@ -75,7 +75,7 @@ export function createCscRoutes(deps?: CscDeps) {
     const { cscService } = getServices(c);
     const userPayload = c.get('userPayload') as any;
     const orgId = userPayload?.orgId;
-    const body = await c.req.json().catch(() => ({}));
+    const body = await c.req.json<any>().catch(() => ({}) as any);
     const result = await cscService.authorizeCredential(orgId, body);
     return c.json(result, 200);
   });
@@ -85,7 +85,7 @@ export function createCscRoutes(deps?: CscDeps) {
     const { cscService } = getServices(c);
     const userPayload = c.get('userPayload') as any;
     const orgId = userPayload?.orgId;
-    const body = await c.req.json().catch(() => ({}));
+    const body = await c.req.json<any>().catch(() => ({}) as any);
     const result = await cscService.signHash(orgId, body);
     return c.json(result, 200);
   });
@@ -93,7 +93,7 @@ export function createCscRoutes(deps?: CscDeps) {
   // POST /csc/v2/signatures/timestamp (CSC §11.10 - INK-333 Rate limited against TSA exhaustion)
   csc.post('/signatures/timestamp', createRateLimiter(10, 60_000), async (c) => {
     const { cscService } = getServices(c);
-    const body = await c.req.json().catch(() => ({}));
+    const body = await c.req.json<any>().catch(() => ({}) as any);
     const result = await cscService.timestamp(body);
     return c.json(result, 200);
   });

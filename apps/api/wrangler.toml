@@ -1,7 +1,7 @@
 name = "graphsign-api"
 main = "src/index.ts"
 compatibility_date = "2024-09-23"
-compatibility_flags = ["nodejs_compat"]
+compatibility_flags = ["nodejs_compat", "webcrypto_modern_algorithms"]
 
 [vars]
 EMAIL_FROM = "updates@notification.graphsign.ink"
@@ -9,3 +9,5 @@ WEB_URL = "https://graphsign.ink,https://dev.graphsign.ink,https://dev-graphsign
 API_URL = "https://dev-graphsign-api.kunal-f9f.workers.dev"
 NODE_ENV = "development"
 JWT_ACCESS_TOKEN_EXPIRY = "15m"
+PQC_DEFAULT_ALGORITHM = "ML_DSA_65"
+BEATQUANTUM_TSA_URL = "https://tsa.beatquantum.com/cnsa"

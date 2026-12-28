@@ -1358,7 +1358,13 @@ export class OrganisationService {
         ...(data.documentRetentionDays !== undefined && {
           documentRetentionDays: data.documentRetentionDays,
         }),
-      },
+        ...(data.preferredSigningAlgorithm !== undefined && {
+          preferredSigningAlgorithm: data.preferredSigningAlgorithm,
+        }),
+        ...(data.preferredTsaProvider !== undefined && {
+          preferredTsaProvider: data.preferredTsaProvider,
+        }),
+      } as any,
     });
 
     await this.auditService.log({

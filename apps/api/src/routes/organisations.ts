@@ -451,6 +451,8 @@ export function createOrganisationRoutes(deps?: OrganisationDeps) {
       requireReauthBeforeSigning: org.requireReauthBeforeSigning,
       signatureReasonRequired: org.signatureReasonRequired,
       documentRetentionDays: org.documentRetentionDays,
+      preferredSigningAlgorithm: (org as any).preferredSigningAlgorithm || 'ML_DSA_65',
+      preferredTsaProvider: (org as any).preferredTsaProvider || 'BEATQUANTUM_CNSA',
     });
   });
 
@@ -482,6 +484,8 @@ export function createOrganisationRoutes(deps?: OrganisationDeps) {
         requireReauthBeforeSigning: updated.requireReauthBeforeSigning,
         signatureReasonRequired: updated.signatureReasonRequired,
         documentRetentionDays: updated.documentRetentionDays,
+        preferredSigningAlgorithm: (updated as any).preferredSigningAlgorithm || 'ML_DSA_65',
+        preferredTsaProvider: (updated as any).preferredTsaProvider || 'BEATQUANTUM_CNSA',
         message: 'Compliance settings updated successfully.',
       });
     },

@@ -45,15 +45,18 @@ export class WorkflowService {
     sealingService?: PadesSealingService,
     eventService?: DomainEventService,
     signingClient?: SigningClient,
+    tsaService?: TsaService,
+    masterKey?: string,
   ) {
     this.sealingService =
       sealingService ||
       new PadesSealingService(
         this.prisma,
         new KeyCustodyService(),
-        new TsaService(),
+        tsaService || new TsaService(),
         this.auditService,
         signingClient,
+        masterKey,
       );
     this.eventService =
       eventService ||

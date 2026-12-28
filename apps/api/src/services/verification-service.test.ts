@@ -229,7 +229,7 @@ describe('VerificationService Unit Tests (INK-17, INK-135, INK-137, INK-139)', (
       const report = await verificationService.verifyOffline(pdfBytes);
       expect(report.isValid).toBe(true);
       expect(report.status).toBe('VALID');
-      expect(report.sealDetails.algorithm).toBe('CMS');
+      expect(report.sealDetails.algorithm).toBe('RSA_2048');
       expect(report.sealDetails.certificateSubject).toBe('Cryptographic Test Signature');
 
       const invalidPadding = Buffer.from(pdfBytes);

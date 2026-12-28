@@ -49,7 +49,7 @@ export function createTrustStoreRoutes(deps?: TrustStoreDeps) {
   // POST /api/v1/admin/trust-store/custom
   trustStore.post('/custom', jwtAuth(), requirePermission('compliance:manage'), async (c) => {
     const { trustService } = getServices(c);
-    const body = await c.req.json().catch(() => ({}));
+    const body = await c.req.json<Record<string, any>>().catch(() => ({}) as Record<string, any>);
     const parseResult = addTrustEntrySchema.safeParse(body);
 
     if (!parseResult.success) {
@@ -64,7 +64,7 @@ export function createTrustStoreRoutes(deps?: TrustStoreDeps) {
   trustStore.patch('/:id/toggle', jwtAuth(), requirePermission('compliance:manage'), async (c) => {
     const { trustService } = getServices(c);
     const id = c.req.param('id');
-    const body = await c.req.json().catch(() => ({}));
+    const body = await c.req.json<Record<string, any>>().catch(() => ({}) as Record<string, any>);
     const isActive = body.isActive !== false;
 
     const entry = await trustService.toggleTrustEntry(id, isActive);

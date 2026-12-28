@@ -262,7 +262,7 @@ const features = [
   {
     icon: '🔒',
     title: 'Cryptographic Security',
-    desc: 'SHA-256 hash-chained audit logs and tamper-evident PDF sealing ensure document integrity is mathematically verifiable.',
+    desc: 'Post-Quantum & Hybrid Digital Signatures (FIPS 204 ML-DSA-65 alongside legacy RSA/ECDSA), SHA-256 hash-chained audit logs, and tamper-evident PDF sealing ensure document integrity is mathematically verifiable.',
   },
   {
     icon: '📜',

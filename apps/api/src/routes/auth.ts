@@ -452,7 +452,7 @@ export function createAuthRoutes(deps?: AuthDeps) {
    * Checks if session is active or expired given last active timestamp.
    */
   auth.post('/session/validate', async (c) => {
-    const body = await c.req.json().catch(() => ({}));
+    const body = await c.req.json<Record<string, any>>().catch(() => ({}) as Record<string, any>);
     const parsed = validateSessionRequestSchema.safeParse(body);
 
     const authService = getAuthService(c);
@@ -774,7 +774,7 @@ export function createAuthRoutes(deps?: AuthDeps) {
    * INK-148: Refresh session tokens with atomic rotation and reuse detection
    */
   auth.post('/refresh', async (c) => {
-    const body = await c.req.json().catch(() => ({}));
+    const body = await c.req.json<Record<string, any>>().catch(() => ({}) as Record<string, any>);
     const cookieHeader = c.req.header('cookie');
     let refreshToken = body.refreshToken;
 

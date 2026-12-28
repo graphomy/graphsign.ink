@@ -41,6 +41,8 @@ model Organisation {
   requireReauthBeforeSigning Boolean  @default(false) @map("require_reauth_before_signing")
   signatureReasonRequired    Boolean  @default(false) @map("signature_reason_required")
   documentRetentionDays      Int      @default(30) @map("document_retention_days")
+  preferredSigningAlgorithm  String   @default("ML_DSA_65") @map("preferred_signing_algorithm") @db.VarChar(50)
+  preferredTsaProvider       String   @default("BEATQUANTUM_CNSA") @map("preferred_tsa_provider") @db.VarChar(50)
 
   // Notification Preferences & Triggers (INK-114)
   notificationSettings       Json?    @map("notification_settings") @db.JsonB
@@ -62,6 +64,7 @@ model Organisation {
   notificationLogs NotificationLog[]
   searchFilterPresets SearchFilterPreset[]
   signingCertificates SigningCertificate[]
+  signingKeyVersions  SigningKeyVersion[]
   documentSeals    DocumentSeal[]
   apiClientBindings   ApiClientBinding[]
   refreshSessions     RefreshSession[]
@@ -292,8 +295,9 @@ model Agreement {
   archivedAt      DateTime? @map("archived_at") @db.Timestamptz()
   tags            Json?     @db.JsonB
   metadata        Json?     @db.JsonB
-  signingOrder    String    @default("PARALLEL") @map("signing_order") @db.VarChar(20)
-  currentStep     Int       @default(1) @map("current_step")
+  signingOrder     String    @default("PARALLEL") @map("signing_order") @db.VarChar(20)
+  signingAlgorithm String?   @map("signing_algorithm") @db.VarChar(50)
+  currentStep      Int       @default(1) @map("current_step")
   expiresAt       DateTime? @map("expires_at") @db.Timestamptz()
   reviewerId      String?   @map("reviewer_id") @db.Uuid
   reviewedAt      DateTime? @map("reviewed_at") @db.Timestamptz()
@@ -537,57 +541,101 @@ model SearchFilterPreset {
   @@map("search_filter_presets")
 }
 
-/// Tenant signing certificate — PKCS#11 key handle + X.509 metadata (FR-012.001, FR-012.002).
+/// Tenant signing certificate — PKCS#11/custody key handle + X.509/PQC metadata (FR-012.001, FR-012.002).
 model SigningCertificate {
-  id                 String    @id @db.Uuid
-  organisationId     String    @map("organisation_id") @db.Uuid
-  name               String    @db.VarChar(255)
-  type               String    @db.VarChar(20)        // SELF_SIGNED | BYO
-  algorithm          String    @db.VarChar(20)        // RSA_2048 | RSA_4096 | ECDSA_P256 | ECDSA_P384
-  certificatePem     String    @map("certificate_pem") @db.Text
-  chainPem           String?   @map("chain_pem") @db.Text
-  pkcs11KeyId        String    @map("pkcs11_key_id") @db.VarChar(255)  // PKCS#11 object label/key identifier
-  keyFingerprint     String    @map("key_fingerprint") @db.VarChar(128)
-  serialNumber       String    @map("serial_number") @db.VarChar(128)
-  subjectDn          String    @map("subject_dn") @db.VarChar(512)
-  issuerDn           String    @map("issuer_dn") @db.VarChar(512)
-  validFrom          DateTime  @map("valid_from") @db.Timestamptz()
-  validTo            DateTime  @map("valid_to") @db.Timestamptz()
-  isDefault          Boolean   @default(false) @map("is_default")
-  status             String    @default("ACTIVE") @db.VarChar(20)  // ACTIVE | EXPIRED | REVOKED
-  tsaUrl             String?   @map("tsa_url") @db.VarChar(512)
-  padesLevel         String    @default("B_T") @map("pades_level") @db.VarChar(10)
-  createdBy          String    @map("created_by") @db.Uuid
-  createdAt          DateTime  @default(now()) @map("created_at") @db.Timestamptz()
-  updatedAt          DateTime  @updatedAt @map("updated_at") @db.Timestamptz()
-  deletedAt          DateTime? @map("deleted_at") @db.Timestamptz()
+  id                  String    @id @db.Uuid
+  organisationId      String    @map("organisation_id") @db.Uuid
+  name                String    @db.VarChar(255)
+  type                String    @db.VarChar(20)        // SELF_SIGNED | BYO
+  algorithm           String    @db.VarChar(50)        // ML_DSA_65 | ML_DSA_44 | ML_DSA_87 | SLH_DSA_* | RSA_2048 | RSA_4096 | ECDSA_P256 | ECDSA_P384
+  keyVersion          Int       @default(1) @map("key_version")
+  certificatePem      String    @map("certificate_pem") @db.Text
+  chainPem            String?   @map("chain_pem") @db.Text
+  publicKeyPem        String?   @map("public_key_pem") @db.Text
+  encryptedPrivateKey String?   @map("encrypted_private_key") @db.Text // AES-256-GCM envelope-encrypted key material; never plaintext
+  keyStorageMode      String    @default("ENVELOPE_AES_GCM") @map("key_storage_mode") @db.VarChar(30)
+  pkcs11KeyId         String    @map("pkcs11_key_id") @db.VarChar(255)  // Key handle / PKCS#11 object label
+  keyFingerprint      String    @map("key_fingerprint") @db.VarChar(128)
+  serialNumber        String    @map("serial_number") @db.VarChar(128)
+  subjectDn           String    @map("subject_dn") @db.VarChar(512)
+  issuerDn            String    @map("issuer_dn") @db.VarChar(512)
+  validFrom           DateTime  @map("valid_from") @db.Timestamptz()
+  validTo             DateTime  @map("valid_to") @db.Timestamptz()
+  isDefault           Boolean   @default(false) @map("is_default")
+  status              String    @default("ACTIVE") @db.VarChar(20)  // ACTIVE | EXPIRED | REVOKED
+  tsaUrl              String?   @map("tsa_url") @db.VarChar(512)
+  padesLevel          String    @default("B_T") @map("pades_level") @db.VarChar(10)
+  createdBy           String    @map("created_by") @db.Uuid
+  createdAt           DateTime  @default(now()) @map("created_at") @db.Timestamptz()
+  updatedAt           DateTime  @updatedAt @map("updated_at") @db.Timestamptz()
+  deletedAt           DateTime? @map("deleted_at") @db.Timestamptz()
 
-  organisation  Organisation   @relation(fields: [organisationId], references: [id], onDelete: Cascade)
+  organisation  Organisation        @relation(fields: [organisationId], references: [id], onDelete: Cascade)
   documentSeals DocumentSeal[]
+  keyVersions   SigningKeyVersion[]
 
   @@index([organisationId])
   @@index([organisationId, isDefault])
   @@index([organisationId, status])
+  @@index([organisationId, algorithm])
   @@map("signing_certificates")
+}
+
+/// Versioned signing key custody record — supports non-destructive rotation and historical verification.
+model SigningKeyVersion {
+  id                  String    @id @db.Uuid
+  organisationId      String    @map("organisation_id") @db.Uuid
+  certificateId       String?   @map("certificate_id") @db.Uuid
+  keyId               String    @unique @map("key_id") @db.VarChar(255)
+  algorithm           String    @db.VarChar(50)
+  keyVersion          Int       @default(1) @map("key_version")
+  publicKeyPem        String    @map("public_key_pem") @db.Text
+  keyFingerprint      String    @map("key_fingerprint") @db.VarChar(128)
+  encryptedPrivateKey String?   @map("encrypted_private_key") @db.Text
+  keyStorageMode      String    @default("ENVELOPE_AES_GCM") @map("key_storage_mode") @db.VarChar(30)
+  status              String    @default("ACTIVE") @db.VarChar(20) // ACTIVE | RETIRED | REVOKED
+  createdAt           DateTime  @default(now()) @map("created_at") @db.Timestamptz()
+  updatedAt           DateTime  @updatedAt @map("updated_at") @db.Timestamptz()
+  deletedAt           DateTime? @map("deleted_at") @db.Timestamptz()
+
+  organisation Organisation        @relation(fields: [organisationId], references: [id], onDelete: Cascade)
+  certificate  SigningCertificate? @relation(fields: [certificateId], references: [id], onDelete: SetNull)
+
+  @@unique([certificateId, keyVersion])
+  @@index([organisationId])
+  @@index([organisationId, algorithm, status])
+  @@index([keyFingerprint])
+  @@map("signing_key_versions")
 }
 
 /// Immutable seal record — one per signed agreement (FR-012.004, FR-012.005).
 model DocumentSeal {
-  id                String    @id @db.Uuid
-  organisationId    String    @map("organisation_id") @db.Uuid
-  agreementId       String    @map("agreement_id") @db.Uuid
-  certificateId     String?   @map("certificate_id") @db.Uuid
-  algorithm         String    @db.VarChar(20)
-  padesLevel        String    @map("pades_level") @db.VarChar(10)
-  tsaUrl            String?   @map("tsa_url") @db.VarChar(512)
-  tsaTimestamp      DateTime? @map("tsa_timestamp") @db.Timestamptz()
-  documentHash      String    @map("document_hash") @db.VarChar(128)
-  sealedFileUrl     String?   @map("sealed_file_url") @db.VarChar(512)
-  verificationToken String    @unique @map("verification_token") @db.VarChar(32)
-  status            String    @db.VarChar(20)  // SUCCESS | FAILED
-  errorMessage      String?   @map("error_message") @db.VarChar(1000)
-  metadata          Json?     @db.JsonB
-  createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamptz()
+  id                 String    @id @db.Uuid
+  organisationId     String    @map("organisation_id") @db.Uuid
+  agreementId        String    @map("agreement_id") @db.Uuid
+  certificateId      String?   @map("certificate_id") @db.Uuid
+  algorithm          String    @db.VarChar(50)
+  keyId              String?   @map("key_id") @db.VarChar(255)
+  keyVersion         Int       @default(1) @map("key_version")
+  publicKeyRef       String?   @map("public_key_ref") @db.Text
+  hashAlgorithm      String    @default("SHA-256") @map("hash_algorithm") @db.VarChar(30)
+  signatureValue     String?   @map("signature_value") @db.Text
+  padesLevel         String    @map("pades_level") @db.VarChar(10)
+  tsaUrl             String?   @map("tsa_url") @db.VarChar(512)
+  tsaTimestamp       DateTime? @map("tsa_timestamp") @db.Timestamptz()
+  timestampToken     String?   @map("timestamp_token") @db.Text
+  timestampProvider  String?   @map("timestamp_provider") @db.VarChar(100)
+  timestampAlgorithm String?   @map("timestamp_algorithm") @db.VarChar(50)
+  documentHash       String    @map("document_hash") @db.VarChar(128)
+  sealedFileUrl      String?   @map("sealed_file_url") @db.VarChar(512)
+  verificationToken  String    @unique @map("verification_token") @db.VarChar(32)
+  verificationStatus String    @default("VALID") @map("verification_status") @db.VarChar(30)
+  validationEvidence Json?     @map("validation_evidence") @db.JsonB
+  signerId           String?   @map("signer_id") @db.Uuid
+  status             String    @db.VarChar(20)  // SUCCESS | FAILED
+  errorMessage       String?   @map("error_message") @db.VarChar(1000)
+  metadata           Json?     @db.JsonB
+  createdAt          DateTime  @default(now()) @map("created_at") @db.Timestamptz()
 
   organisation Organisation        @relation(fields: [organisationId], references: [id], onDelete: Cascade)
   agreement    Agreement           @relation(fields: [agreementId], references: [id], onDelete: Cascade)
@@ -596,6 +644,8 @@ model DocumentSeal {
   @@index([organisationId])
   @@index([agreementId])
   @@index([verificationToken])
+  @@index([algorithm])
+  @@index([keyId])
   @@map("document_seals")
 }
 

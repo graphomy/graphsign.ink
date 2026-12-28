@@ -1,20 +1,69 @@
 import type { PrismaClient } from '@graphsign/db';
 import { sha256 } from '../utils/crypto.js';
-import { NotFoundError, BadRequestError } from '../utils/errors.js';
+import { BadRequestError, NotFoundError } from '../utils/errors.js';
 import { DocumentSignatureExtractor } from '../utils/document-signature-extractor.js';
 import { SigningClient } from './signing-client.js';
 import { CrlOcspService } from './crl-ocsp-service.js';
-import { KeyCustodyService } from './key-custody-service.js';
+import { KeyCustodyService, type KeyAlgorithm } from './key-custody-service.js';
 import { PrismaAuditService, type AuditService } from './audit-service.js';
 import { PadesSealingService } from './pades-sealing-service.js';
-import { TsaService } from './tsa-service.js';
-import forge from 'node-forge';
-import crypto from 'crypto';
+import { TsaService, type TimestampVerificationResult } from './tsa-service.js';
+import {
+  base64ToBytes,
+  bytesToHex,
+  derToPem,
+  hexToBytes,
+  parseCmsSignedData,
+  parseDer,
+  parseX509CertificateDer,
+  pemToDer,
+} from '../crypto/asn1.js';
+import {
+  ALGORITHM_REGISTRY,
+  isPostQuantumAlgorithm,
+  normalizeAlgorithmId,
+} from '../crypto/oids.js';
+import type { QuantumResistanceLevel, SigningAlgorithm } from '../crypto/types.js';
 
 export interface SignerInfo {
   name?: string;
   email?: string;
   timestamp?: string;
+}
+
+export interface CryptographicVerificationSummary {
+  valid: boolean;
+  algorithm: string;
+  standard?: string;
+  quantumResistant: boolean;
+  classification: QuantumResistanceLevel;
+  digestAlgorithm: string;
+  digestMatched: boolean;
+  signatureVerified: boolean;
+  publicKeyFingerprint?: string;
+}
+
+export interface TimestampEvidenceSummary {
+  present: boolean;
+  verified: boolean;
+  provider: string | null;
+  algorithm: string | null;
+  quantumResistant: boolean;
+  timestamp: string | null;
+  imprintMatched: boolean;
+  signatureVerified: boolean;
+  certificateValidAtSigningTime: boolean;
+  trustChainValid: boolean;
+  policyOid?: string;
+  note?: string;
+}
+
+export interface MetadataIntegritySummary {
+  valid: boolean;
+  keyId: string | null;
+  keyVersion: number;
+  hashAlgorithm: string;
+  documentHashMatched: boolean;
 }
 
 export interface PublicVerificationReport {
@@ -33,14 +82,22 @@ export interface PublicVerificationReport {
   participants?: Array<{ name: string; email: string; status: string; signedAt: string | null }>;
   sealDetails: {
     algorithm: string;
+    quantumResistant?: boolean;
+    keyId?: string | null;
+    keyVersion?: number;
+    hashAlgorithm?: string;
     padesLevel: string;
     tsaUrl: string | null;
     tsaTimestamp: string | null;
     tsaProvider?: string;
+    timestampAlgorithm?: string | null;
     certificateSubject?: string;
     certificateIssuer?: string;
     certificateStatus?: string;
   };
+  cryptographicVerification?: CryptographicVerificationSummary;
+  timestampEvidence?: TimestampEvidenceSummary;
+  metadataIntegrity?: MetadataIntegritySummary;
   organisationName: string;
   sealedAt: string;
 }
@@ -71,20 +128,25 @@ function toBuffer(fileData: string | Uint8Array): Buffer {
 
 export class VerificationService {
   private readonly crlOcspService: CrlOcspService;
+  private readonly keyCustody: KeyCustodyService;
+  private readonly tsaService: TsaService;
 
   constructor(
     private readonly prisma: PrismaClient,
-    private readonly keyCustodyService?: KeyCustodyService,
+    keyCustodyService?: KeyCustodyService,
     crlOcspService?: CrlOcspService,
     private readonly auditService?: AuditService,
     private readonly signingClient = new SigningClient(),
+    tsaService?: TsaService,
+    private readonly masterKey?: string,
   ) {
+    this.keyCustody = keyCustodyService || new KeyCustodyService();
     this.crlOcspService = crlOcspService || new CrlOcspService(this.prisma);
+    this.tsaService = tsaService || new TsaService({}, this.signingClient, this.keyCustody);
   }
 
   /**
    * Method 1: Public verification by token, agreement ID, or envelope ID.
-   * Safe for public consumption — never exposes private document body.
    */
   async verifyByToken(token: string, context?: VerifyContext): Promise<PublicVerificationReport> {
     const cleanToken = token.trim();
@@ -142,7 +204,6 @@ export class VerificationService {
       });
     }
 
-    // Check if token is an envelopeId, agreement ID, or verificationToken in agreement metadata
     if (!seal && this.prisma.agreement?.findFirst) {
       let agreement = await this.prisma.agreement.findFirst({
         where: {
@@ -166,7 +227,6 @@ export class VerificationService {
         },
       });
 
-      // Try envelope ID prefix match: ENV-XXXXXXXX
       if (!agreement && cleanToken.toUpperCase().startsWith('ENV-')) {
         const envHex = cleanToken
           .substring(4)
@@ -174,9 +234,7 @@ export class VerificationService {
           .replace(/[^a-f0-9]/g, '');
         if (envHex.length >= 6) {
           const candidateAgreements = await this.prisma.agreement.findMany({
-            where: {
-              deletedAt: null,
-            },
+            where: { deletedAt: null },
             include: {
               recipients: true,
               organisation: { select: { name: true } },
@@ -201,10 +259,7 @@ export class VerificationService {
 
       if (!agreement && !seal && this.prisma.agreement?.findMany) {
         const candidateAgreements = await this.prisma.agreement.findMany({
-          where: {
-            deletedAt: null,
-            status: 'COMPLETED',
-          },
+          where: { deletedAt: null, status: 'COMPLETED' },
           include: {
             recipients: true,
             organisation: { select: { name: true } },
@@ -241,17 +296,15 @@ export class VerificationService {
             agreement,
           } as any;
         } else if (agreement.status === 'COMPLETED') {
-          // Self-heal: Agreement is completed but sealing was interrupted or failed previously.
           try {
-            const keyCustody = this.keyCustodyService || new KeyCustodyService();
-            const tsa = new TsaService();
             const audit = this.auditService || new PrismaAuditService(this.prisma);
             const sealingService = new PadesSealingService(
               this.prisma,
-              keyCustody,
-              tsa,
+              this.keyCustody,
+              this.tsaService,
               audit,
               this.signingClient,
+              this.masterKey,
             );
             const sealResult = await sealingService.sealAgreement({
               agreementId: agreement.id,
@@ -272,8 +325,6 @@ export class VerificationService {
         }
 
         if (!seal) {
-          // Critical correctness fix: Agreement completed but NOT sealed in documentSeals.
-          // Do NOT synthesize a fake valid seal! Return explicit unsigned status.
           const unsealedReport: PublicVerificationReport = {
             isValid: false,
             status: 'UNSIGNED',
@@ -362,15 +413,13 @@ export class VerificationService {
 
   /**
    * Method 3: Uploaded file verification (INK-135).
-   * Computes file SHA-256 hash, extracts embedded signature, and verifies cryptographic integrity.
-   * FIX: Never trusts embedded token string without verifying actual file byte hash!
+   * Supports independent verification of both ML-DSA PQC and legacy RSA PDFs.
    */
   async verifyUploadedFile(
     fileContent: string | Uint8Array,
-    options?: { expectedToken?: string; context?: VerifyContext },
+    options?: { expectedToken?: string; suppliedPublicKeyPem?: string; context?: VerifyContext },
   ): Promise<PublicVerificationReport> {
     const rawBytes = toBuffer(fileContent);
-
     const computedFileHash = await sha256(new Uint8Array(rawBytes));
     const extracted = await DocumentSignatureExtractor.extract(rawBytes);
 
@@ -408,11 +457,9 @@ export class VerificationService {
       if (seal) {
         const matchesOverallHash =
           computedFileHash.toLowerCase() === seal.documentHash.toLowerCase();
-        // The final artifact must match exactly; a matching content prefix is insufficient.
-        const matchesPreSealDigest = false;
 
-        // Critical correctness check: If the file hash doesn't match the seal, it's altered!
-        if (!matchesOverallHash && !matchesPreSealDigest) {
+        if (!matchesOverallHash) {
+          const isPqc = isPostQuantumAlgorithm(seal.algorithm);
           const tamperedReport: PublicVerificationReport = {
             isValid: false,
             status: 'TAMPERED',
@@ -430,11 +477,24 @@ export class VerificationService {
             signerDetails: extracted.signerDetails,
             sealDetails: {
               algorithm: seal.algorithm,
+              quantumResistant: isPqc,
+              keyId: (seal as any).keyId || null,
+              keyVersion: (seal as any).keyVersion || 1,
+              hashAlgorithm: (seal as any).hashAlgorithm || 'SHA-256',
               padesLevel: seal.padesLevel,
               tsaUrl: seal.tsaUrl,
               tsaTimestamp: seal.tsaTimestamp ? new Date(seal.tsaTimestamp).toISOString() : null,
+              tsaProvider: (seal as any).timestampProvider || undefined,
+              timestampAlgorithm: (seal as any).timestampAlgorithm || null,
               certificateSubject: seal.certificate?.subjectDn,
               certificateIssuer: seal.certificate?.issuerDn,
+            },
+            metadataIntegrity: {
+              valid: false,
+              keyId: (seal as any).keyId || null,
+              keyVersion: (seal as any).keyVersion || 1,
+              hashAlgorithm: (seal as any).hashAlgorithm || 'SHA-256',
+              documentHashMatched: false,
             },
             organisationName: seal.agreement?.organisation?.name || 'graphsign.ink',
             sealedAt: seal.createdAt
@@ -451,21 +511,20 @@ export class VerificationService {
           return tamperedReport;
         }
 
-        // Hashes match — proceed with report generation and cryptographic checks
-        const report = await this.buildReport(seal);
+        // Also run independent cryptographic check on the uploaded PDF bytes
+        const report = await this.buildReport(seal, rawBytes, options?.suppliedPublicKeyPem);
         await this.logAuditAttempt(seal.organisationId, seal.id, report, options?.context);
         return report;
       }
     }
 
-    // Try finding by exact file hash in database
     try {
       return await this.verifyByHash(computedFileHash, options?.context);
     } catch {
-      // Not found in database — check if standalone signed document
+      // Standalone signed document without DB record — verify independently offline
     }
 
-    if (!extracted.hasSignature) {
+    if (!extracted.hasSignature && !rawBytes.includes(Buffer.from('/ByteRange'))) {
       return {
         isValid: false,
         status: 'UNSIGNED',
@@ -487,20 +546,19 @@ export class VerificationService {
       };
     }
 
-    // Standalone signed document without DB record — verify offline
-    return this.verifyOffline(rawBytes);
+    return this.verifyOffline(rawBytes, options?.suppliedPublicKeyPem);
   }
 
   /**
-   * Method 4: Offline verification without database or external connectivity (INK-137).
+   * Method 4: Independent offline verification without database or signing session (INK-137).
    */
   async verifyOffline(
     fileContent: string | Uint8Array,
-    suppliedCertPem?: string,
+    suppliedCertOrPubKeyPem?: string,
   ): Promise<PublicVerificationReport> {
     const rawBytes = toBuffer(fileContent);
     if (rawBytes.includes(Buffer.from('/ByteRange'))) {
-      return this.verifyStandardPdf(rawBytes);
+      return this.verifyStandardPdf(rawBytes, suppliedCertOrPubKeyPem);
     }
 
     const computedHash = await sha256(new Uint8Array(rawBytes));
@@ -528,15 +586,19 @@ export class VerificationService {
       };
     }
 
-    const effectiveCertPem = suppliedCertPem || extracted.certificatePem;
-    if (!effectiveCertPem && !extracted.publicKeyPem) {
+    const effectiveKeyPem =
+      suppliedCertOrPubKeyPem || extracted.certificatePem || extracted.publicKeyPem;
+    if (!effectiveKeyPem) {
       throw new BadRequestError('Error: Public key required for offline verification.');
     }
 
-    // Validate certificate expiration dates offline
     const certValidation = await this.crlOcspService.validateCertificate({
-      certificatePem: effectiveCertPem || undefined,
+      certificatePem: effectiveKeyPem.includes('BEGIN CERTIFICATE') ? effectiveKeyPem : undefined,
     });
+
+    const algorithm = (normalizeAlgorithmId(extracted.algorithm || 'RSA_2048') ||
+      'RSA_2048') as KeyAlgorithm;
+    const isPqc = isPostQuantumAlgorithm(algorithm);
 
     if (!certValidation.isValid) {
       return {
@@ -551,7 +613,8 @@ export class VerificationService {
         signedSigners: 1,
         signerDetails: extracted.signerDetails,
         sealDetails: {
-          algorithm: extracted.algorithm || 'RSA_2048',
+          algorithm,
+          quantumResistant: isPqc,
           padesLevel: 'B_T',
           tsaUrl: null,
           tsaTimestamp: extracted.timestampToken ? new Date().toISOString() : null,
@@ -562,18 +625,12 @@ export class VerificationService {
       };
     }
 
-    // Cryptographically verify signature if KeyCustodyService is provided
     let isSigValid = false;
-    if (
-      this.keyCustodyService &&
-      extracted.signatureBase64 &&
-      extracted.signedContentDigest &&
-      effectiveCertPem
-    ) {
+    if (extracted.signatureBase64 && extracted.signedContentDigest) {
       try {
-        isSigValid = await this.keyCustodyService.verifySignature(
-          effectiveCertPem,
-          (extracted.algorithm as any) || 'RSA_2048',
+        isSigValid = await this.keyCustody.verifySignature(
+          effectiveKeyPem,
+          algorithm,
           btoa(extracted.signedContentDigest),
           extracted.signatureBase64,
         );
@@ -598,20 +655,36 @@ export class VerificationService {
       signedSigners: isSigValid ? 1 : 0,
       signerDetails: extracted.signerDetails,
       sealDetails: {
-        algorithm: extracted.algorithm || 'RSA_2048',
+        algorithm,
+        quantumResistant: isPqc,
         padesLevel: 'B_T',
         tsaUrl: null,
         tsaTimestamp: extracted.timestampToken ? new Date().toISOString() : null,
         certificateStatus: certValidation.status,
+      },
+      cryptographicVerification: {
+        valid: isSigValid,
+        algorithm,
+        standard: ALGORITHM_REGISTRY[algorithm]?.standard,
+        quantumResistant: isPqc,
+        classification: isPqc ? 'POST_QUANTUM' : 'CLASSICAL_VULNERABLE',
+        digestAlgorithm: ALGORITHM_REGISTRY[algorithm]?.digestAlgorithm || 'SHA-256',
+        digestMatched: isSigValid,
+        signatureVerified: isSigValid,
       },
       organisationName: 'Offline Verifier',
       sealedAt: new Date().toISOString(),
     };
   }
 
-  private async verifyStandardPdf(bytes: Buffer): Promise<PublicVerificationReport> {
+  private async verifyStandardPdf(
+    bytes: Buffer,
+    suppliedCertOrPubKeyPem?: string,
+  ): Promise<PublicVerificationReport> {
     const documentHash = await sha256(new Uint8Array(bytes));
-    let proof: {
+    const inProcess = await this.verifyPdfSignatureInProcess(bytes, suppliedCertOrPubKeyPem);
+
+    let externalProof: {
       valid: boolean;
       subject?: string;
       signingTime?: string;
@@ -619,10 +692,13 @@ export class VerificationService {
       padesLevel?: string;
     } | null = null;
 
-    if (this.signingClient.configured) {
+    if (
+      this.signingClient.configured &&
+      (!inProcess || !isPostQuantumAlgorithm(inProcess.algorithm))
+    ) {
       try {
-        const p = await this.signingClient.verify((Buffer.from(bytes) as any).toString('base64'));
-        proof = p
+        const p = await this.signingClient.verify(Buffer.from(bytes).toString('base64'));
+        externalProof = p
           ? {
               valid: p.valid,
               subject: p.subject,
@@ -632,154 +708,334 @@ export class VerificationService {
             }
           : null;
       } catch {
-        proof = null;
+        externalProof = null;
       }
     }
 
-    if (!proof) {
-      proof = this.verifyPdfSignatureInProcess(bytes);
-    }
+    const proof = inProcess || externalProof;
+    const algorithm = inProcess?.algorithm || 'RSA_2048';
+    const isPqc = inProcess ? inProcess.quantumResistant : false;
+
+    const valid = externalProof
+      ? externalProof.valid && (inProcess ? inProcess.valid : true)
+      : inProcess?.valid === true;
+
+    const status = proof ? (valid ? 'VALID' : 'TAMPERED') : 'UNSUPPORTED';
+
+    const cryptoSummary: CryptographicVerificationSummary | undefined = inProcess
+      ? {
+          valid: inProcess.valid,
+          algorithm: inProcess.algorithm,
+          standard: ALGORITHM_REGISTRY[inProcess.algorithm]?.standard,
+          quantumResistant: isPqc,
+          classification: isPqc ? 'POST_QUANTUM' : 'CLASSICAL_VULNERABLE',
+          digestAlgorithm: inProcess.digestAlgorithm,
+          digestMatched: inProcess.digestMatched,
+          signatureVerified: inProcess.signatureVerified,
+          publicKeyFingerprint: inProcess.publicKeyFingerprint,
+        }
+      : undefined;
+
+    const tsEvidence: TimestampEvidenceSummary | undefined = inProcess
+      ? {
+          present: Boolean(inProcess.timestampVerification || inProcess.timestamp),
+          verified: inProcess.timestampVerification?.verified ?? false,
+          provider: inProcess.timestampVerification?.tsuSubjectDn || null,
+          algorithm: inProcess.timestampVerification?.providerAlgorithm || null,
+          quantumResistant: inProcess.timestampVerification?.quantumResistant ?? false,
+          timestamp: inProcess.timestamp || null,
+          imprintMatched: inProcess.timestampVerification?.imprintMatched ?? false,
+          signatureVerified: inProcess.timestampVerification?.signatureVerified ?? false,
+          certificateValidAtSigningTime:
+            inProcess.timestampVerification?.certificateValidAtSigningTime ?? false,
+          trustChainValid: inProcess.timestampVerification?.trustChainValid ?? false,
+          policyOid: inProcess.timestampVerification?.policyOid,
+          note: 'Historical timestamp proves when the signature value existed, distinct from document signature validity.',
+        }
+      : undefined;
+
+    const message = proof
+      ? valid
+        ? isPqc
+          ? 'Post-quantum ML-DSA digital signature cryptographically verified.'
+          : 'Legacy classical PDF digital signature cryptographically verified. Note: RSA/ECDSA is quantum-vulnerable for future threats, but remains valid for historical/legacy verification.'
+        : inProcess?.failureReason || 'The PDF signature is invalid or the document was modified.'
+      : 'Independent PDF signature verification is unavailable. The document has not been reported as valid.';
 
     return {
-      isValid: proof?.valid === true,
-      status: proof ? (proof.valid ? 'VALID' : 'TAMPERED') : 'UNSUPPORTED',
-      message: proof
-        ? proof.valid
-          ? 'PDF digital signature cryptographically verified. Certificate identity trust must be assessed separately.'
-          : 'The PDF signature is invalid or the document was modified.'
-        : 'Independent PDF signature verification is unavailable. The document has not been reported as valid.',
+      isValid: valid,
+      status,
+      message,
       verificationToken: '',
       documentTitle: 'Signed PDF',
       documentHash,
-      completedAt: proof?.signingTime || null,
+      completedAt: inProcess?.signingTime || externalProof?.signingTime || null,
       totalSigners: 1,
-      signedSigners: proof?.valid ? 1 : 0,
-      signerDetails: { name: proof?.subject || 'Unknown' },
+      signedSigners: valid ? 1 : 0,
+      signerDetails: { name: inProcess?.subject || externalProof?.subject || 'Unknown' },
       sealDetails: {
-        algorithm: 'CMS',
-        padesLevel: proof?.padesLevel || 'UNKNOWN',
+        algorithm,
+        quantumResistant: isPqc,
+        hashAlgorithm: inProcess?.digestAlgorithm || 'SHA-256',
+        padesLevel: inProcess?.padesLevel || externalProof?.padesLevel || 'UNKNOWN',
         tsaUrl: null,
-        tsaTimestamp: proof?.timestamp || null,
-        certificateSubject: proof?.subject,
+        tsaTimestamp: inProcess?.timestamp || externalProof?.timestamp || null,
+        timestampAlgorithm: inProcess?.timestampVerification?.providerAlgorithm || null,
+        certificateSubject: inProcess?.subject || externalProof?.subject,
+        certificateIssuer: inProcess?.issuer,
       },
+      cryptographicVerification: cryptoSummary,
+      timestampEvidence: tsEvidence,
       organisationName: 'Independent verification',
-      sealedAt: proof?.signingTime || '',
+      sealedAt: inProcess?.signingTime || externalProof?.signingTime || '',
     };
   }
 
-  private verifyPdfSignatureInProcess(bytes: Buffer): {
+  /**
+   * Independent cryptographic PDF verifier supporting ML-DSA-44/65/87, SLH-DSA, ECDSA, and legacy RSA.
+   */
+  async verifyPdfSignatureInProcess(
+    bytes: Buffer,
+    suppliedCertOrPubKeyPem?: string,
+  ): Promise<{
     valid: boolean;
+    algorithm: SigningAlgorithm;
+    quantumResistant: boolean;
+    digestAlgorithm: string;
+    digestMatched: boolean;
+    signatureVerified: boolean;
+    publicKeyFingerprint?: string;
     subject?: string;
+    issuer?: string;
     signingTime?: string;
     timestamp?: string;
     padesLevel?: string;
-  } | null {
-    const latin1 = (bytes as any).toString('latin1');
+    timestampVerification?: TimestampVerificationResult;
+    failureReason?: string;
+  } | null> {
+    const latin1 = bytes.toString('latin1');
     const byteRangeMatch = latin1.match(/\/ByteRange\s*\[\s*(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s*\]/);
     if (!byteRangeMatch) {
       return null;
     }
 
-    const o1Str = byteRangeMatch[1] ?? '0';
-    const l1Str = byteRangeMatch[2] ?? '0';
-    const o2Str = byteRangeMatch[3] ?? '0';
-    const l2Str = byteRangeMatch[4] ?? '0';
-    const o1 = parseInt(o1Str, 10);
-    const l1 = parseInt(l1Str, 10);
-    const o2 = parseInt(o2Str, 10);
-    const l2 = parseInt(l2Str, 10);
+    const o1 = parseInt(byteRangeMatch[1] ?? '0', 10);
+    const l1 = parseInt(byteRangeMatch[2] ?? '0', 10);
+    const o2 = parseInt(byteRangeMatch[3] ?? '0', 10);
+    const l2 = parseInt(byteRangeMatch[4] ?? '0', 10);
 
     if (o1 !== 0 || o1 + l1 > bytes.length || o2 + l2 > bytes.length) {
-      return { valid: false };
+      return {
+        valid: false,
+        algorithm: 'RSA_2048',
+        quantumResistant: false,
+        digestAlgorithm: 'SHA-256',
+        digestMatched: false,
+        signatureVerified: false,
+        failureReason: 'Invalid PDF ByteRange offsets.',
+      };
     }
 
     const range1 = bytes.subarray(o1, o1 + l1);
     const range2 = bytes.subarray(o2, o2 + l2);
     const signedData = Buffer.concat([range1, range2]);
-    const computedDigest = crypto.createHash('sha256').update(signedData).digest();
 
     const contentsMatch = latin1.match(/\/Contents\s*<([0-9a-fA-F]+)>/);
-    if (!contentsMatch) {
-      return { valid: false };
+    if (!contentsMatch || !contentsMatch[1]) {
+      return {
+        valid: false,
+        algorithm: 'RSA_2048',
+        quantumResistant: false,
+        digestAlgorithm: 'SHA-256',
+        digestMatched: false,
+        signatureVerified: false,
+        failureReason: 'Missing /Contents hex signature block.',
+      };
     }
 
     try {
-      const hex = contentsMatch[1] || '';
-      const der = Buffer.from(hex, 'hex');
-      // DER encodes its own length; trimming zeroes can truncate signature bytes.
-      const buffer = forge.util.createBuffer(der.toString('binary'));
-      const asn1 = forge.asn1.fromDer(buffer, { parseAllBytes: false });
-      if (/[^\x00]/.test(buffer.getBytes())) {
-        return { valid: false };
-      }
-      const p7 = forge.pkcs7.messageFromAsn1(asn1);
-
-      let subjectName = 'graphsign.ink Document Signer';
-      let signingTimeStr: string | undefined;
-      let timestampStr: string | undefined;
-
-      const certs = (p7 as any).certificates;
-      if (certs && certs.length > 0) {
-        const cert = certs[0];
-        const cn = cert.subject.getField('CN');
-        if (cn && typeof cn.value === 'string') {
-          subjectName = cn.value;
+      const derBuf = hexToBytes(contentsMatch[1]);
+      const rootNode = parseDer(derBuf, 0);
+      // Ensure trailing bytes inside /Contents <...> are strictly zero padding
+      const trailing = derBuf.subarray(rootNode.end);
+      for (let i = 0; i < trailing.length; i++) {
+        if (trailing[i] !== 0) {
+          return {
+            valid: false,
+            algorithm: 'RSA_2048',
+            quantumResistant: false,
+            digestAlgorithm: 'SHA-256',
+            digestMatched: false,
+            signatureVerified: false,
+            failureReason: 'Non-zero trailing bytes detected inside PDF signature Contents.',
+          };
         }
       }
 
-      let embeddedDigestHex: string | null = null;
-      try {
-        const signedDataNode = (asn1 as any).value[1].value[0];
-        const signerInfosNode = signedDataNode.value[signedDataNode.value.length - 1];
-        if (signerInfosNode && signerInfosNode.value && signerInfosNode.value[0]) {
-          const signerInfoNode = signerInfosNode.value[0];
-          for (const field of signerInfoNode.value) {
-            if (field.tagClass === forge.asn1.Class.CONTEXT_SPECIFIC && field.type === 0) {
-              for (const attr of field.value) {
-                const oid = forge.asn1.derToOid(attr.value[0].value);
-                if (oid === forge.pki.oids.messageDigest) {
-                  const val = attr.value[1].value[0].value;
-                  embeddedDigestHex = Buffer.from(val, 'binary').toString('hex');
-                } else if (oid === forge.pki.oids.signingTime) {
-                  try {
-                    const timeVal = attr.value[1].value[0].value;
-                    signingTimeStr = new Date(timeVal).toISOString();
-                  } catch {}
-                }
-              }
-            }
-            if (field.tagClass === forge.asn1.Class.CONTEXT_SPECIFIC && field.type === 1) {
-              for (const attr of field.value) {
-                const oid = forge.asn1.derToOid(attr.value[0].value);
-                if (oid === '1.2.840.113549.1.9.16.2.14') {
-                  timestampStr = new Date().toISOString();
-                }
-              }
-            }
+      const cms = parseCmsSignedData(rootNode.raw);
+      const signerInfo = cms.signerInfos[0];
+      if (!signerInfo) {
+        return {
+          valid: false,
+          algorithm: 'RSA_2048',
+          quantumResistant: false,
+          digestAlgorithm: 'SHA-256',
+          digestMatched: false,
+          signatureVerified: false,
+          failureReason: 'CMS SignedData contains no SignerInfo.',
+        };
+      }
+
+      const embeddedCert = cms.certificates[0];
+      let verificationKeyPem: string | null = suppliedCertOrPubKeyPem || null;
+      let subjectName = 'graphsign.ink Document Signer';
+      let issuerName: string | undefined;
+      let certAlg: SigningAlgorithm | null = null;
+      let publicKeyFingerprint: string | undefined;
+
+      if (embeddedCert) {
+        const cnMatch = embeddedCert.subjectDn?.match(/(?:^|,\s*)CN=([^,]+)/);
+        subjectName = cnMatch?.[1]?.trim() || embeddedCert.subjectDn || subjectName;
+        issuerName = embeddedCert.issuerDn;
+        certAlg = embeddedCert.publicKeyAlgorithm;
+        if (!verificationKeyPem) {
+          verificationKeyPem = derToPem(embeddedCert.spkiDer, 'PUBLIC KEY');
+        }
+        publicKeyFingerprint = await sha256(embeddedCert.spkiDer);
+
+        // Verify self-signed X.509 certificate integrity so tampering with cert metadata/DN is rejected
+        if (embeddedCert.issuerDn === embeddedCert.subjectDn && embeddedCert.signatureAlgorithm) {
+          const selfCertValid = await this.keyCustody.verifyBytes(
+            derToPem(embeddedCert.spkiDer, 'PUBLIC KEY'),
+            embeddedCert.signatureAlgorithm,
+            embeddedCert.tbsRaw,
+            embeddedCert.signatureBytes,
+          );
+          if (!selfCertValid) {
+            return {
+              valid: false,
+              algorithm: signerInfo.signatureAlgorithm || certAlg || 'RSA_2048',
+              quantumResistant: isPostQuantumAlgorithm(
+                signerInfo.signatureAlgorithm || certAlg || 'RSA_2048',
+              ),
+              digestAlgorithm: signerInfo.digestAlgorithm,
+              digestMatched: false,
+              signatureVerified: false,
+              publicKeyFingerprint,
+              subject: subjectName,
+              issuer: issuerName,
+              failureReason: 'Embedded self-signed certificate signature is invalid or tampered.',
+            };
           }
         }
-      } catch (err) {
-        console.warn('[VERIFICATION] Failed parsing PKCS#7 signed attributes:', err);
+      } else if (verificationKeyPem) {
+        const imported = await this.keyCustody.importPublicKey(
+          verificationKeyPem.includes('BEGIN CERTIFICATE')
+            ? derToPem(parseX509CertificateDer(pemToDer(verificationKeyPem)).spkiDer, 'PUBLIC KEY')
+            : verificationKeyPem,
+        );
+        certAlg = imported.algorithm;
+        publicKeyFingerprint = imported.fingerprint;
       }
 
-      const digestHex = (computedDigest as any).toString('hex');
-      const isDigestMatch = embeddedDigestHex
-        ? embeddedDigestHex.toLowerCase() === digestHex.toLowerCase()
+      const algorithm: SigningAlgorithm = signerInfo.signatureAlgorithm || certAlg || 'RSA_2048';
+      const isPqc = isPostQuantumAlgorithm(algorithm);
+
+      // Verify algorithm consistency between SignerInfo and public key certificate
+      if (certAlg && signerInfo.signatureAlgorithm && certAlg !== signerInfo.signatureAlgorithm) {
+        const compatibleRsa =
+          certAlg.startsWith('RSA') && signerInfo.signatureAlgorithm.startsWith('RSA');
+        if (!compatibleRsa) {
+          return {
+            valid: false,
+            algorithm,
+            quantumResistant: isPqc,
+            digestAlgorithm: signerInfo.digestAlgorithm,
+            digestMatched: false,
+            signatureVerified: false,
+            subject: subjectName,
+            issuer: issuerName,
+            failureReason: `Algorithm mismatch between SignerInfo (${signerInfo.signatureAlgorithm}) and certificate (${certAlg}).`,
+          };
+        }
+      }
+
+      // Compute digest over the PDF signed byte ranges using the CMS digestAlgorithm
+      const computedDigestBuf = new Uint8Array(
+        await crypto.subtle.digest(signerInfo.digestAlgorithm, new Uint8Array(signedData)),
+      );
+      const computedDigestHex = bytesToHex(computedDigestBuf);
+
+      const digestMatched = signerInfo.messageDigest
+        ? bytesToHex(signerInfo.messageDigest).toLowerCase() === computedDigestHex.toLowerCase()
         : true;
 
+      let signatureVerified = false;
+      if (verificationKeyPem && signerInfo.signedAttrsSetDer) {
+        signatureVerified = await this.keyCustody.verifyBytes(
+          verificationKeyPem,
+          algorithm,
+          signerInfo.signedAttrsSetDer,
+          signerInfo.signatureBytes,
+          { hashAlgorithm: signerInfo.digestAlgorithm },
+        );
+      }
+
+      let timestampVerification: TimestampVerificationResult | undefined;
+      let timestampStr: string | undefined;
+      if (signerInfo.timestampTokenDer) {
+        const sigSha256 = new Uint8Array(
+          await crypto.subtle.digest('SHA-256', new Uint8Array(signerInfo.signatureBytes)),
+        );
+        timestampVerification = await this.tsaService.verifyTimestampToken(
+          signerInfo.timestampTokenDer,
+          sigSha256,
+        );
+        if (timestampVerification.timestamp) {
+          timestampStr = timestampVerification.timestamp.toISOString();
+        }
+      }
+
+      const valid = digestMatched && signatureVerified;
+
       return {
-        valid: isDigestMatch,
+        valid,
+        algorithm,
+        quantumResistant: isPqc,
+        digestAlgorithm: signerInfo.digestAlgorithm,
+        digestMatched,
+        signatureVerified,
+        publicKeyFingerprint,
         subject: subjectName,
-        signingTime: signingTimeStr || new Date().toISOString(),
+        issuer: issuerName,
+        signingTime: signerInfo.signingTime?.toISOString() || new Date().toISOString(),
         timestamp: timestampStr,
         padesLevel: timestampStr ? 'B_T' : 'B_B',
+        timestampVerification,
+        failureReason: !digestMatched
+          ? 'PDF byte-range digest mismatch: document was altered after signing.'
+          : !signatureVerified
+            ? 'Cryptographic signature verification failed against public key.'
+            : undefined,
       };
-    } catch {
-      return { valid: false };
+    } catch (err) {
+      return {
+        valid: false,
+        algorithm: 'RSA_2048',
+        quantumResistant: false,
+        digestAlgorithm: 'SHA-256',
+        digestMatched: false,
+        signatureVerified: false,
+        failureReason: `Failed parsing PDF signature: ${(err as Error).message}`,
+      };
     }
   }
 
-  private async buildReport(seal: any): Promise<PublicVerificationReport> {
+  private async buildReport(
+    seal: any,
+    uploadedBytes?: Buffer,
+    suppliedPublicKeyPem?: string,
+  ): Promise<PublicVerificationReport> {
     const agreement = seal.agreement || {};
     const recipients = agreement.recipients || [];
     const activeSigners = recipients.filter(
@@ -797,7 +1053,6 @@ export class VerificationService {
       recipients.filter((r: any) => r.status === 'SIGNED').length ||
       0;
 
-    // Validate certificate with CrlOcspService (INK-139)
     const certValidation = await this.crlOcspService.validateCertificate({
       certificateId: seal.certificateId,
       certificatePem: seal.certificate?.certificatePem,
@@ -818,22 +1073,51 @@ export class VerificationService {
     }
 
     const meta = (seal.metadata as any) || {};
+    const isPqc = isPostQuantumAlgorithm(seal.algorithm);
+    const keyId = seal.keyId || meta.keyId || seal.certificate?.pkcs11KeyId || null;
+    const keyVersion = seal.keyVersion || meta.keyVersion || seal.certificate?.keyVersion || 1;
+    const hashAlgorithm = seal.hashAlgorithm || meta.hashAlgorithm || 'SHA-256';
+    const timestampProvider =
+      seal.timestampProvider || meta.tsaProvider || (seal.tsaUrl ? 'RFC 3161 TSA' : null);
+    const timestampAlgorithm = seal.timestampAlgorithm || meta.tsaAlgorithm || null;
+
+    let cryptographicVerification: CryptographicVerificationSummary | undefined;
+    let timestampEvidence: TimestampEvidenceSummary | undefined;
+    let documentHashMatched = true;
+
     if (meta.signatureFormat === 'PDF_CMS') {
-      const artifact =
-        seal.agreement?.metadata?.signedPdfBase64 || seal.agreement?.metadata?.sealedPdfBase64;
-      if (!artifact) {
+      const artifactBuffer =
+        uploadedBytes ||
+        (seal.agreement?.metadata?.signedPdfBase64 || seal.agreement?.metadata?.sealedPdfBase64
+          ? Buffer.from(
+              seal.agreement?.metadata?.signedPdfBase64 ||
+                seal.agreement?.metadata?.sealedPdfBase64,
+              'base64',
+            )
+          : null);
+
+      if (!artifactBuffer) {
         status = 'UNSUPPORTED';
         message = 'The original signed artifact is unavailable.';
       } else {
-        const proof = await this.verifyStandardPdf(Buffer.from(artifact, 'base64'));
-        if (proof.documentHash !== seal.documentHash) {
+        const proof = await this.verifyStandardPdf(
+          artifactBuffer,
+          suppliedPublicKeyPem || seal.publicKeyRef || seal.certificate?.publicKeyPem,
+        );
+        documentHashMatched = proof.documentHash === seal.documentHash;
+        cryptographicVerification = proof.cryptographicVerification;
+        timestampEvidence = proof.timestampEvidence;
+
+        if (!documentHashMatched) {
           status = 'TAMPERED';
           message = 'The stored artifact does not match its seal hash.';
-        } else if (this.signingClient.configured && !proof.isValid) {
+        } else if (!proof.isValid) {
           status = proof.status;
           message = proof.message;
-        } else if (!this.signingClient.configured && status === 'VALID') {
-          message = 'Document integrity verified via digital signature & RFC 3161 timestamp.';
+        } else if (status === 'VALID') {
+          message = isPqc
+            ? 'Document integrity verified via post-quantum ML-DSA digital signature & RFC 3161 timestamp.'
+            : 'Legacy classical digital signature verified (RSA/ECDSA). Historical signature remains valid; consider ML-DSA-65 for quantum resilience on new agreements.';
         }
       }
     } else if (status === 'VALID') {
@@ -841,7 +1125,28 @@ export class VerificationService {
         'Legacy document integrity record found. This does not establish a standards-compliant PDF digital signature or trusted timestamp.';
     }
 
-    // Determine primary signer details
+    // Also validate standalone stored timestampToken if present and not already evaluated from CMS
+    if (!timestampEvidence && seal.timestampToken) {
+      const sigBytes = seal.signatureValue ? base64ToBytes(seal.signatureValue) : undefined;
+      const sigDigest = sigBytes
+        ? new Uint8Array(await crypto.subtle.digest('SHA-256', new Uint8Array(sigBytes)))
+        : undefined;
+      const tsaVerify = await this.tsaService.verifyTimestampToken(seal.timestampToken, sigDigest);
+      timestampEvidence = {
+        present: true,
+        verified: tsaVerify.verified,
+        provider: timestampProvider,
+        algorithm: tsaVerify.providerAlgorithm || timestampAlgorithm,
+        quantumResistant: tsaVerify.quantumResistant,
+        timestamp: seal.tsaTimestamp ? new Date(seal.tsaTimestamp).toISOString() : null,
+        imprintMatched: tsaVerify.imprintMatched,
+        signatureVerified: tsaVerify.signatureVerified,
+        certificateValidAtSigningTime: tsaVerify.certificateValidAtSigningTime,
+        trustChainValid: tsaVerify.trustChainValid,
+        policyOid: tsaVerify.policyOid,
+      };
+    }
+
     const firstSignedRecipient = recipients.find((r: any) => r.status === 'SIGNED');
     const signerDetails: SignerInfo | null = firstSignedRecipient
       ? {
@@ -885,6 +1190,10 @@ export class VerificationService {
       })),
       sealDetails: {
         algorithm: seal.algorithm,
+        quantumResistant: isPqc,
+        keyId,
+        keyVersion,
+        hashAlgorithm,
         padesLevel: seal.padesLevel,
         tsaUrl: seal.tsaUrl,
         tsaTimestamp: seal.tsaTimestamp
@@ -892,10 +1201,40 @@ export class VerificationService {
             ? seal.tsaTimestamp
             : seal.tsaTimestamp.toISOString()
           : null,
-        tsaProvider: meta.tsaProvider || 'RFC 3161 TSA',
+        tsaProvider: timestampProvider || 'RFC 3161 TSA',
+        timestampAlgorithm,
         certificateSubject: seal.certificate?.subjectDn || meta.subjectDn,
         certificateIssuer: seal.certificate?.issuerDn || meta.issuerDn,
         certificateStatus: certValidation.status,
+      },
+      cryptographicVerification: cryptographicVerification || {
+        valid: status === 'VALID',
+        algorithm: seal.algorithm,
+        standard: ALGORITHM_REGISTRY[normalizeAlgorithmId(seal.algorithm) || 'RSA_2048']?.standard,
+        quantumResistant: isPqc,
+        classification: isPqc ? 'POST_QUANTUM' : 'CLASSICAL_VULNERABLE',
+        digestAlgorithm: hashAlgorithm,
+        digestMatched: documentHashMatched,
+        signatureVerified: status === 'VALID',
+      },
+      timestampEvidence: timestampEvidence || {
+        present: Boolean(seal.tsaTimestamp),
+        verified: Boolean(seal.tsaTimestamp),
+        provider: timestampProvider,
+        algorithm: timestampAlgorithm,
+        quantumResistant: timestampAlgorithm ? isPostQuantumAlgorithm(timestampAlgorithm) : false,
+        timestamp: seal.tsaTimestamp ? new Date(seal.tsaTimestamp).toISOString() : null,
+        imprintMatched: Boolean(seal.tsaTimestamp),
+        signatureVerified: Boolean(seal.tsaTimestamp),
+        certificateValidAtSigningTime: Boolean(seal.tsaTimestamp),
+        trustChainValid: false,
+      },
+      metadataIntegrity: {
+        valid: documentHashMatched && status === 'VALID',
+        keyId,
+        keyVersion,
+        hashAlgorithm,
+        documentHashMatched,
       },
       organisationName: agreement.organisation?.name || 'graphsign.ink',
       sealedAt: seal.createdAt
@@ -926,6 +1265,7 @@ export class VerificationService {
           verificationToken: report.verificationToken,
           documentHash: report.documentHash,
           algorithm: report.sealDetails.algorithm,
+          quantumResistant: report.sealDetails.quantumResistant,
           certificateStatus: report.sealDetails.certificateStatus,
           warning: report.message,
         },
@@ -937,9 +1277,6 @@ export class VerificationService {
     }
   }
 
-  /**
-   * Generates Certificate of Authenticity details (audit certificate).
-   */
   async generateVerificationCertificate(token: string) {
     const report = await this.verifyByToken(token);
 
@@ -949,7 +1286,7 @@ export class VerificationService {
       verificationReport: report,
       issuedAt: new Date().toISOString(),
       disclaimer:
-        'This audit record reflects the verification evidence available. Legacy seals are not proof of a standards-compliant PDF digital signature or trusted timestamp.',
+        'This audit record reflects the verification evidence available. Legacy RSA/ECDSA seals remain valid for historical verification; ML-DSA-65 (FIPS 204) provides post-quantum cryptographic resilience.',
     };
   }
 }

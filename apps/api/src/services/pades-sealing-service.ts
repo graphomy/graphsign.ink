@@ -1,21 +1,28 @@
 import type { PrismaClient } from '@graphsign/db';
 import QRCode from 'qrcode';
 import { generateId, generateToken, sha256 } from '../utils/crypto.js';
-import { KeyCustodyService } from './key-custody-service.js';
-import { TsaService } from './tsa-service.js';
-import { AuditService } from './audit-service.js';
+import { KeyCustodyService, type KeyAlgorithm } from './key-custody-service.js';
+import { TsaService, type TsaProviderId } from './tsa-service.js';
+import { AuditService, PrismaAuditService } from './audit-service.js';
 import { CertificateService } from './certificate-service.js';
 import { PdfAssemblyService } from './pdf-assembly-service.js';
 import { PdfSignerEngine } from './pdf-signer-engine.js';
 import { BadRequestError, NotFoundError } from '../utils/errors.js';
 import { SigningClient } from './signing-client.js';
-import { PrismaAuditService } from './audit-service.js';
+import {
+  ALGORITHM_REGISTRY,
+  isPostQuantumAlgorithm,
+  normalizeAlgorithmId,
+} from '../crypto/oids.js';
+import { derToPem, parseX509CertificateDer, pemToDer } from '../crypto/asn1.js';
 
 export interface SealAgreementOptions {
   agreementId: string;
   organisationId: string;
   userId?: string;
   certificateId?: string;
+  algorithm?: KeyAlgorithm;
+  tsaProviderId?: TsaProviderId;
   pdfData?: string | Uint8Array; // Raw or base64 PDF binary
   verificationToken?: string;
   ipAddress?: string;
@@ -29,9 +36,15 @@ export interface SealResult {
   verificationUrl: string;
   qrCodeDataUrl: string;
   documentHash: string;
+  hashAlgorithm: string;
   padesLevel: string;
   algorithm: string;
+  quantumResistant: boolean;
+  keyId: string | null;
+  keyVersion: number;
   tsaUrl: string;
+  tsaProvider: string;
+  timestampAlgorithm: string | null;
   tsaTimestamp: Date | null;
   sealedPdfBase64: string;
   status: 'SUCCESS' | 'FAILED';
@@ -44,11 +57,12 @@ export class PadesSealingService {
     private readonly tsaService: TsaService,
     private readonly auditService: AuditService,
     private readonly signingClient = new SigningClient(),
+    private readonly masterKey?: string,
   ) {}
 
   /**
-   * Seals a completed agreement with an embedded CMS cryptographic signature,
-   * RFC 3161 timestamp, and QR verification badge.
+   * Seals a completed agreement with an embedded CMS cryptographic signature
+   * (ML-DSA-65 PQC or legacy RSA/ECDSA), RFC 3161 timestamp, and QR verification badge.
    */
   async sealAgreement(options: SealAgreementOptions): Promise<SealResult> {
     if ('$transaction' in this.prisma && '$executeRaw' in this.prisma) {
@@ -62,6 +76,7 @@ export class PadesSealingService {
             this.tsaService,
             new PrismaAuditService(transaction as PrismaClient),
             this.signingClient,
+            this.masterKey,
           );
           return service.sealAgreementUnlocked(options);
         },
@@ -92,7 +107,8 @@ export class PadesSealingService {
         where: { agreementId, organisationId, status: 'SUCCESS' },
         orderBy: { createdAt: 'desc' },
       });
-      if (existing)
+      if (existing) {
+        const existingMeta = (existing.metadata as Record<string, unknown>) || {};
         return {
           sealId: existing.id,
           agreementId,
@@ -102,59 +118,130 @@ export class PadesSealingService {
             `https://graphsign.ink/verify/${existing.verificationToken}`,
           ),
           documentHash: existing.documentHash,
+          hashAlgorithm: (existing as any).hashAlgorithm || 'SHA-256',
           padesLevel: existing.padesLevel,
           algorithm: existing.algorithm,
+          quantumResistant: isPostQuantumAlgorithm(existing.algorithm),
+          keyId: (existing as any).keyId || null,
+          keyVersion: (existing as any).keyVersion || 1,
           tsaUrl: existing.tsaUrl || '',
+          tsaProvider:
+            (existing as any).timestampProvider ||
+            (existingMeta.tsaProvider as string) ||
+            'RFC 3161 TSA',
+          timestampAlgorithm: (existing as any).timestampAlgorithm || null,
           tsaTimestamp: existing.tsaTimestamp,
           sealedPdfBase64: meta.signedPdfBase64 as string,
           status: 'SUCCESS',
         };
+      }
     }
 
-    if (agreement.status !== 'COMPLETED')
+    if (agreement.status !== 'COMPLETED') {
       throw new BadRequestError(
         'An agreement can only be digitally sealed after all required recipients have completed signing.',
       );
+    }
+
+    // Resolve desired signing algorithm without silently mutating legacy defaults if org/agreement specified one
+    let desiredAlgorithm: KeyAlgorithm | undefined = options.algorithm
+      ? normalizeAlgorithmId(options.algorithm) || undefined
+      : (agreement as any).signingAlgorithm
+        ? normalizeAlgorithmId((agreement as any).signingAlgorithm) || undefined
+        : undefined;
+
+    let preferredTsaProvider: TsaProviderId | undefined = options.tsaProviderId;
+
+    if (
+      !desiredAlgorithm &&
+      !options.certificateId &&
+      (this.prisma as any).organisation?.findUnique
+    ) {
+      const orgPref = await this.prisma.organisation.findUnique({
+        where: { id: organisationId },
+        select: {
+          preferredSigningAlgorithm: true,
+          preferredTsaProvider: true,
+        } as any,
+      });
+      if ((orgPref as any)?.preferredSigningAlgorithm) {
+        desiredAlgorithm =
+          normalizeAlgorithmId((orgPref as any).preferredSigningAlgorithm) || undefined;
+      }
+      if (!preferredTsaProvider && (orgPref as any)?.preferredTsaProvider) {
+        preferredTsaProvider = (orgPref as any).preferredTsaProvider as TsaProviderId;
+      }
+    }
+
     // Resolve signing certificate
-    let cert = null;
+    let cert: any = null;
     if (options.certificateId && this.prisma.signingCertificate?.findFirst) {
       cert = await this.prisma.signingCertificate.findFirst({
         where: { id: options.certificateId, organisationId, deletedAt: null, status: 'ACTIVE' },
       });
     }
 
-    if (options.certificateId && !cert)
+    if (options.certificateId && !cert) {
       throw new NotFoundError('Active signing certificate not found for this organisation.');
-    if (!cert && this.prisma.signingCertificate?.findFirst) {
-      // Find default active cert
-      cert = await this.prisma.signingCertificate.findFirst({
-        where: { organisationId, isDefault: true, deletedAt: null, status: 'ACTIVE' },
-      });
     }
 
     if (!cert && this.prisma.signingCertificate?.findFirst) {
-      // Find any active cert
+      if (desiredAlgorithm) {
+        cert = await this.prisma.signingCertificate.findFirst({
+          where: {
+            organisationId,
+            algorithm: desiredAlgorithm,
+            isDefault: true,
+            deletedAt: null,
+            status: 'ACTIVE',
+          },
+        });
+        if (!cert) {
+          cert = await this.prisma.signingCertificate.findFirst({
+            where: {
+              organisationId,
+              algorithm: desiredAlgorithm,
+              deletedAt: null,
+              status: 'ACTIVE',
+            },
+            orderBy: { createdAt: 'desc' },
+          });
+        }
+      } else {
+        cert = await this.prisma.signingCertificate.findFirst({
+          where: { organisationId, isDefault: true, deletedAt: null, status: 'ACTIVE' },
+        });
+      }
+    }
+
+    if (!cert && !desiredAlgorithm && this.prisma.signingCertificate?.findFirst) {
       cert = await this.prisma.signingCertificate.findFirst({
         where: { organisationId, deletedAt: null, status: 'ACTIVE' },
         orderBy: { createdAt: 'desc' },
       });
     }
 
+    const effectiveUserId =
+      userId && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(userId)
+        ? userId
+        : agreement.authorId;
+
     if (!cert) {
-      // Auto-provision default self-signed signing certificate for tenant
       const certService = new CertificateService(
         this.prisma,
         this.keyCustodyService,
         this.auditService,
         this.signingClient,
+        this.masterKey,
       );
-      const isUuid =
-        userId && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(userId);
-      const effectiveUserId = isUuid ? userId : agreement.authorId;
-      cert = await certService.getOrCreateDefaultCertificate(organisationId, effectiveUserId);
+      cert = await certService.getOrCreateDefaultCertificateForCustody(
+        organisationId,
+        effectiveUserId,
+        desiredAlgorithm,
+      );
     }
 
-    // Auto-renew expired certificates so new documents are not signed with expired credentials
+    // Auto-renew expired certificates
     const now = new Date();
     if (cert.validTo && new Date(cert.validTo) <= now) {
       if (options.certificateId) {
@@ -168,47 +255,49 @@ export class PadesSealingService {
           this.keyCustodyService,
           this.auditService,
           this.signingClient,
-        ).generateSelfSigned(organisationId, agreement.authorId, {
+          this.masterKey,
+        ).generateSelfSignedInternal(organisationId, agreement.authorId, {
           name: `${cert.name} (Renewed)`,
+          algorithm: (normalizeAlgorithmId(cert.algorithm) || 'ML_DSA_65') as KeyAlgorithm,
           validityDays: 730,
           setAsDefault: true,
         })
       ).certificate;
     }
 
-    // Legacy profiles are preserved for historical verification; renew into a new profile.
+    // Legacy non-DER certificate strings must be renewed before digitally signing new documents
     if (
       cert.type === 'SELF_SIGNED' &&
       !Buffer.from(cert.certificatePem.replace(/-----[^-]+-----|\s/g, ''), 'base64')
         .subarray(0, 1)
         .equals(Buffer.from([0x30]))
     ) {
-      if (options.certificateId)
+      if (options.certificateId) {
         throw new BadRequestError(
           'This legacy certificate must be renewed before digitally signing new documents.',
         );
+      }
       cert = (
         await new CertificateService(
           this.prisma,
           this.keyCustodyService,
           this.auditService,
           this.signingClient,
-        ).generateSelfSigned(organisationId, agreement.authorId, {
+          this.masterKey,
+        ).generateSelfSignedInternal(organisationId, agreement.authorId, {
           name: 'Document Signing Certificate',
+          algorithm: desiredAlgorithm || normalizeAlgorithmId(cert.algorithm) || 'ML_DSA_65',
           validityDays: 730,
           setAsDefault: true,
         })
       ).certificate;
     }
 
-    // Use existing verification token from agreement metadata or options, or generate new unique token (e.g., GS-7f3a9c2e)
     const verificationToken =
       (meta.verificationToken as string) ||
       options.verificationToken ||
       `GS-${generateToken(4).toLowerCase()}`;
     const verificationUrl = `https://graphsign.ink/verify/${verificationToken}`;
-
-    // Generate QR Code data URL
     const qrCodeDataUrl = await this.generateQrDataUrl(verificationUrl);
 
     const envelopeId =
@@ -216,7 +305,6 @@ export class PadesSealingService {
       (agreement as any).envelopeId ||
       `ENV-${agreement.id.replace(/-/g, '').toUpperCase()}`;
 
-    // Assemble the complete PDF with Envelope ID on every page, flattened fields, and Certificate page
     const pdfAssembly = new PdfAssemblyService();
     const existingPdfBase64 =
       (meta.fileData as string | undefined) ||
@@ -239,6 +327,12 @@ export class PadesSealingService {
           ? rawFields.recipients
           : [];
 
+    let sealAlgorithm: KeyAlgorithm =
+      normalizeAlgorithmId(cert.algorithm) || desiredAlgorithm || 'RSA_2048';
+    const keyVersion = this.keyCustodyService.identifyKeyVersion(cert);
+    const keyId: string = cert.pkcs11KeyId || cert.id;
+    const isPqc = isPostQuantumAlgorithm(sealAlgorithm);
+
     const assembledPdfBytes = await pdfAssembly.assembleCompletedDocument({
       agreementTitle: agreement.title,
       envelopeId,
@@ -252,26 +346,42 @@ export class PadesSealingService {
         verificationUrl,
         documentHash: 'PENDING_SEAL',
         tsaTimestamp: null,
-        tsaProvider: 'Timestamp evidence is recorded in the final digital signature',
+        tsaProvider: isPqc
+          ? 'Post-Quantum RFC 3161 Timestamp (BeatQuantum TSA)'
+          : 'Timestamp evidence is recorded in the final digital signature',
         signerName: cert.name,
         subjectDn: cert.subjectDn,
         issuerDn: cert.issuerDn,
-        algorithm: cert.algorithm,
+        algorithm: sealAlgorithm,
         padesLevel: 'PENDING',
       },
     });
 
     let sealedPdfBase64: string;
     let sealedPdfBytes: Uint8Array;
-    let sealAlgorithm = cert.algorithm;
     let sealPadesLevel = cert.padesLevel || 'B_T';
-    let tsaResult: { tsaUrl: string; timestamp: Date | null; provider: string } = {
+    let hashAlgorithm: string = ALGORITHM_REGISTRY[sealAlgorithm].digestAlgorithm;
+    let signatureValueBase64: string | null = null;
+    let publicKeyRef: string | null = cert.publicKeyPem || null;
+    let signedBytesDigestHex: string | null = null;
+    let tsaResult: {
+      tsaUrl: string;
+      timestamp: Date | null;
+      provider: string;
+      tokenBase64?: string | null;
+      timestampAlgorithm?: string | null;
+      policyOid?: string;
+      serialNumber?: string;
+      isMock?: boolean;
+    } = {
       tsaUrl: '',
       timestamp: null,
       provider: 'None',
     };
 
-    if (this.signingClient.configured) {
+    const useExternalSigningService = this.signingClient.configured && !isPqc;
+
+    if (useExternalSigningService) {
       const signed = await this.signingClient.sign({
         pdfBase64: Buffer.from(assembledPdfBytes).toString('base64'),
         organisationId,
@@ -283,7 +393,7 @@ export class PadesSealingService {
       });
       sealedPdfBase64 = signed.pdfBase64;
       sealedPdfBytes = Buffer.from(sealedPdfBase64, 'base64');
-      sealAlgorithm = signed.algorithm;
+      sealAlgorithm = (normalizeAlgorithmId(signed.algorithm) || signed.algorithm) as KeyAlgorithm;
       sealPadesLevel = signed.padesLevel;
       tsaResult = {
         tsaUrl: cert.tsaUrl || '',
@@ -306,27 +416,41 @@ export class PadesSealingService {
         });
       }
     } else {
-      // In-process sealing using native PdfSignerEngine (Adobe Acrobat recognized PAdES B-T)
-      sealAlgorithm = cert.algorithm;
       const shouldTimestamp = cert.padesLevel !== 'B_B';
-
-      const keys = await this.keyCustodyService.generateKeyPair(cert.algorithm as any);
+      const privateKeyPem = await this.resolvePrivateKeyPem(
+        cert,
+        organisationId,
+        keyId,
+        sealAlgorithm,
+        keyVersion,
+      );
 
       const signResult = await PdfSignerEngine.signPdf({
         pdfBytes: assembledPdfBytes,
         certificatePem: cert.certificatePem,
-        privateKeyPem: keys.privateKeyPem,
-        reason: `Cryptographically sealed by ${cert.name || 'graphsign.ink'}`,
-        contactInfo: `https://graphsign.ink/verify/${verificationToken}`,
+        privateKeyPem,
+        algorithm: sealAlgorithm,
+        reason: `Cryptographically sealed (${sealAlgorithm}) by ${cert.name || 'graphsign.ink'}`,
+        contactInfo: verificationUrl,
         requestTimestamp: shouldTimestamp
           ? async (signatureBytes: Uint8Array) => {
-              // Standard ETSI EN 319 142 PAdES-T: timestamp is calculated over the raw signature value bytes
+              // ETSI EN 319 142 PAdES-T: timestamp over the actual digital signature value bytes
               const sigHash = await sha256(signatureBytes);
-              const tsa = await this.tsaService.requestTimestamp(sigHash, cert.tsaUrl || undefined);
+              const tsa = await this.tsaService.requestTimestamp(sigHash, {
+                overrideUrl: cert.tsaUrl || undefined,
+                providerId: preferredTsaProvider,
+                pqcPreferred: isPqc,
+                hashAlgorithm: 'SHA-256',
+              });
               tsaResult = {
                 tsaUrl: tsa.tsaUrl || '',
                 timestamp: tsa.timestamp,
                 provider: tsa.provider,
+                tokenBase64: tsa.tokenBase64,
+                timestampAlgorithm: tsa.timestampAlgorithm || null,
+                policyOid: tsa.policyOid,
+                serialNumber: tsa.serialNumber,
+                isMock: tsa.isMock,
               };
               return (
                 tsa.tokenBytes || (tsa.tokenBase64 ? Buffer.from(tsa.tokenBase64, 'base64') : null)
@@ -335,35 +459,80 @@ export class PadesSealingService {
           : undefined,
       });
 
+      sealAlgorithm = signResult.algorithm;
+      hashAlgorithm = signResult.hashAlgorithm;
+      signatureValueBase64 = signResult.signatureValueBase64;
+      signedBytesDigestHex = signResult.signedBytesDigestHex;
       sealPadesLevel = tsaResult.timestamp ? cert.padesLevel || 'B_T' : 'B_B';
       sealedPdfBase64 = signResult.signedPdfBase64;
       sealedPdfBytes = signResult.signedPdfBytes;
+
+      if (!publicKeyRef && signResult.certificatePem.includes('BEGIN CERTIFICATE')) {
+        try {
+          const parsedCert = parseX509CertificateDer(pemToDer(signResult.certificatePem));
+          publicKeyRef = derToPem(parsedCert.spkiDer, 'PUBLIC KEY');
+        } catch {
+          publicKeyRef = cert.certificatePem;
+        }
+      }
     }
 
-    // Compute document hash over final sealed PDF container bytes for client hash verification
     const documentHash = await sha256(sealedPdfBytes);
-
     const sealId = generateId();
+    const quantumResistant = isPostQuantumAlgorithm(sealAlgorithm);
 
-    // Persist DocumentSeal record
+    const validationEvidence = {
+      algorithm: sealAlgorithm,
+      standard: ALGORITHM_REGISTRY[sealAlgorithm]?.standard || sealAlgorithm,
+      quantumResistant,
+      hashAlgorithm,
+      signedBytesDigestHex,
+      keyId,
+      keyVersion,
+      tsaProvider: tsaResult.provider,
+      tsaAlgorithm: tsaResult.timestampAlgorithm || null,
+      tsaQuantumResistant: tsaResult.timestampAlgorithm
+        ? isPostQuantumAlgorithm(tsaResult.timestampAlgorithm)
+        : false,
+      tsaPolicyOid: tsaResult.policyOid || null,
+      tsaSerialNumber: tsaResult.serialNumber || null,
+      isMockTimestamp: Boolean(tsaResult.isMock),
+    };
+
     const sealData = {
       id: sealId,
       organisationId,
       agreementId,
       certificateId: cert.id,
       algorithm: sealAlgorithm,
+      keyId,
+      keyVersion,
+      publicKeyRef: publicKeyRef || cert.certificatePem,
+      hashAlgorithm,
+      signatureValue: signatureValueBase64,
       padesLevel: sealPadesLevel,
       tsaUrl: tsaResult.tsaUrl,
       tsaTimestamp: tsaResult.timestamp,
+      timestampToken: tsaResult.tokenBase64 || null,
+      timestampProvider: tsaResult.provider,
+      timestampAlgorithm: tsaResult.timestampAlgorithm || null,
       documentHash,
       sealedFileUrl: agreement.fileUrl || null,
       verificationToken,
+      verificationStatus: 'VALID',
+      validationEvidence,
+      signerId: effectiveUserId,
       status: 'SUCCESS' as const,
       metadata: {
         signerName: cert.name,
         subjectDn: cert.subjectDn,
         issuerDn: cert.issuerDn,
         tsaProvider: tsaResult.provider,
+        tsaAlgorithm: tsaResult.timestampAlgorithm || null,
+        quantumResistant,
+        keyId,
+        keyVersion,
+        hashAlgorithm,
         qrCodeGenerated: true,
         verificationUrl,
         signatureFormat: 'PDF_CMS',
@@ -394,12 +563,12 @@ export class PadesSealingService {
       }
     }
 
-    // Update agreement with sealed PDF container and metadata
     if (this.prisma.agreement?.update) {
       await this.prisma.agreement.update({
         where: { id: agreement.id },
         data: {
           mimeType: 'application/pdf',
+          signingAlgorithm: sealAlgorithm,
           metadata: {
             ...meta,
             signedPdfBase64: sealedPdfBase64,
@@ -407,11 +576,18 @@ export class PadesSealingService {
             envelopeId,
             verificationToken,
             documentHash,
+            hashAlgorithm,
+            algorithm: sealAlgorithm,
+            quantumResistant,
+            keyId,
+            keyVersion,
+            tsaProvider: tsaResult.provider,
+            timestampAlgorithm: tsaResult.timestampAlgorithm || null,
             padesLevel: sealPadesLevel,
             sealingStatus: 'READY',
             sealedAt: new Date().toISOString(),
           },
-        },
+        } as any,
       });
     }
 
@@ -425,9 +601,15 @@ export class PadesSealingService {
         sealId: seal.id,
         verificationToken,
         documentHash,
+        hashAlgorithm,
         padesLevel: seal.padesLevel,
         algorithm: sealAlgorithm,
+        quantumResistant,
+        keyId,
+        keyVersion,
         tsaUrl: tsaResult.tsaUrl,
+        tsaProvider: tsaResult.provider,
+        timestampAlgorithm: tsaResult.timestampAlgorithm || null,
         tsaTimestamp: tsaResult.timestamp?.toISOString(),
       },
       ipAddress,
@@ -441,13 +623,42 @@ export class PadesSealingService {
       verificationUrl,
       qrCodeDataUrl,
       documentHash,
+      hashAlgorithm,
       padesLevel: sealPadesLevel,
       algorithm: sealAlgorithm,
+      quantumResistant,
+      keyId,
+      keyVersion,
       tsaUrl: tsaResult.tsaUrl,
+      tsaProvider: tsaResult.provider,
+      timestampAlgorithm: tsaResult.timestampAlgorithm || null,
       tsaTimestamp: tsaResult.timestamp,
       sealedPdfBase64,
       status: 'SUCCESS',
     };
+  }
+
+  /**
+   * Decrypts the stored tenant signing key if persisted.
+   * For pre-migration records without an encrypted private key, only returns an ephemeral key
+   * when no valid X.509 cert is paired (otherwise rejects/forces cert+key renewal in PdfSignerEngine).
+   */
+  private async resolvePrivateKeyPem(
+    cert: any,
+    organisationId: string,
+    keyId: string,
+    algorithm: KeyAlgorithm,
+    keyVersion: number,
+  ): Promise<string> {
+    if (cert.encryptedPrivateKey) {
+      return this.keyCustodyService.decryptPrivateKeyFromStorage(
+        cert.encryptedPrivateKey,
+        { organisationId, keyId, algorithm, keyVersion },
+        this.masterKey,
+      );
+    }
+    const keys = await this.keyCustodyService.generateKeyPair(algorithm, { keyVersion });
+    return keys.privateKeyPem;
   }
 
   /**
@@ -521,9 +732,6 @@ export class PadesSealingService {
     };
   }
 
-  /**
-   * Safely generate QR code data URL with pure SVG fallback for canvas-free environments (like Cloudflare Workers)
-   */
   private async generateQrDataUrl(text: string): Promise<string> {
     try {
       return await QRCode.toDataURL(text, {

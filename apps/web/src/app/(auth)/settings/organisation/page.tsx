@@ -43,6 +43,8 @@ interface ComplianceSettings {
   requireReauthBeforeSigning: boolean;
   signatureReasonRequired: boolean;
   documentRetentionDays: number;
+  preferredSigningAlgorithm?: string;
+  preferredTsaProvider?: string;
 }
 
 interface MemberItem {
@@ -220,6 +222,8 @@ function OrganisationSettingsContent() {
   const [complianceStandards, setComplianceStandards] = useState<string[]>(['ESIGN']);
   const [requireReauth, setRequireReauth] = useState<boolean>(false);
   const [signatureReason, setSignatureReason] = useState<boolean>(false);
+  const [preferredSigningAlgorithm, setPreferredSigningAlgorithm] = useState<string>('ML_DSA_65');
+  const [preferredTsaProvider, setPreferredTsaProvider] = useState<string>('BEATQUANTUM_CNSA');
 
   const [showDeleteAccountModal, setShowDeleteAccountModal] = useState<boolean>(false);
   const [deleteAccountPassword, setDeleteAccountPassword] = useState<string>('');
@@ -537,6 +541,8 @@ function OrganisationSettingsContent() {
           setComplianceStandards(compData.allowedEsignStandards ?? ['ESIGN']);
           setRequireReauth(compData.requireReauthBeforeSigning ?? false);
           setSignatureReason(compData.signatureReasonRequired ?? false);
+          setPreferredSigningAlgorithm(compData.preferredSigningAlgorithm ?? 'ML_DSA_65');
+          setPreferredTsaProvider(compData.preferredTsaProvider ?? 'BEATQUANTUM_CNSA');
         }
         if (resInv?.ok) {
           const data = await resInv.json();
@@ -767,6 +773,8 @@ function OrganisationSettingsContent() {
           allowedEsignStandards: complianceStandards,
           requireReauthBeforeSigning: requireReauth,
           signatureReasonRequired: signatureReason,
+          preferredSigningAlgorithm,
+          preferredTsaProvider,
         }),
       });
 
@@ -784,6 +792,8 @@ function OrganisationSettingsContent() {
         allowedEsignStandards: complianceStandards,
         requireReauthBeforeSigning: requireReauth,
         signatureReasonRequired: signatureReason,
+        preferredSigningAlgorithm,
+        preferredTsaProvider,
       }));
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Failed to update compliance settings.';
@@ -3058,6 +3068,64 @@ function OrganisationSettingsContent() {
                             </div>
                           </label>
                         ))}
+                      </div>
+                    </div>
+
+                    {/* Post-Quantum Cryptographic Policy (INK-249) */}
+                    <div className="space-y-3 pt-3 border-t">
+                      <div>
+                        <span className="text-xs font-bold text-neutral-900">
+                          Cryptographic Signing &amp; Timestamp Policy
+                        </span>
+                        <p className="text-[11px] text-neutral-500 mt-0.5">
+                          Choose default signing algorithm for new agreements. Existing signed
+                          documents preserve their original algorithm and remain independently
+                          verifiable.
+                        </p>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                          <label className="block text-[11px] font-bold text-neutral-700 mb-1">
+                            Preferred Signing Algorithm (New Documents)
+                          </label>
+                          <select
+                            value={preferredSigningAlgorithm}
+                            onChange={(e) => setPreferredSigningAlgorithm(e.target.value)}
+                            className="w-full rounded-lg border px-3 py-1.5 text-xs bg-white font-medium"
+                          >
+                            <option value="ML_DSA_65">
+                              ML-DSA-65 (Recommended — Post-Quantum FIPS 204)
+                            </option>
+                            <option value="ML_DSA_87">
+                              ML-DSA-87 (Post-Quantum CNSA 2.0 / FIPS 204)
+                            </option>
+                            <option value="ML_DSA_44">
+                              ML-DSA-44 (Post-Quantum Compact / FIPS 204)
+                            </option>
+                            <option value="RSA_2048">
+                              RSA-2048 (Legacy Classical Compatibility)
+                            </option>
+                            <option value="ECDSA_P256">ECDSA P-256 (Legacy Classical Curve)</option>
+                          </select>
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-bold text-neutral-700 mb-1">
+                            RFC 3161 Timestamp Provider
+                          </label>
+                          <select
+                            value={preferredTsaProvider}
+                            onChange={(e) => setPreferredTsaProvider(e.target.value)}
+                            className="w-full rounded-lg border px-3 py-1.5 text-xs bg-white font-medium"
+                          >
+                            <option value="BEATQUANTUM_CNSA">
+                              BeatQuantum TSA (Post-Quantum ML-DSA-87)
+                            </option>
+                            <option value="BEATQUANTUM_EU">
+                              BeatQuantum TSA (Post-Quantum SLH-DSA-SHA2-256f)
+                            </option>
+                            <option value="FREETSA">FreeTSA (Legacy Classical RSA/ECDSA)</option>
+                          </select>
+                        </div>
                       </div>
                     </div>
 

@@ -557,7 +557,7 @@ function LoginContent() {
         <span className="h-1 w-1 rounded-full bg-ink-300" aria-hidden="true" />
         <div className="flex items-center gap-1.5">
           <Lock className="w-3.5 h-3.5 text-ink-400" aria-hidden="true" />
-          <span>AES-256 encryption</span>
+          <span>AES-256-GCM encryption</span>
         </div>
         <span className="h-1 w-1 rounded-full bg-ink-300" aria-hidden="true" />
         <div className="flex items-center gap-1.5">
