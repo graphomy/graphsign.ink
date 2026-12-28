@@ -8,3 +8,4 @@ next-env.d.ts
 services/signing/target/
 playwright-report/
 test-results/
+.github/context-mode/

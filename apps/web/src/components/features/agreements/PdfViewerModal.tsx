@@ -3,7 +3,7 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { renderMarkdownToHtml } from './MarkdownEditor';
 import { getApiUrl } from '@/lib/api';
-import { loadPdfDocument } from '@/lib/pdf-document';
+import { destroyPdfDocument, loadPdfDocument } from '@/lib/pdf-document';
 import { PdfPageCanvas } from './PdfPageCanvas';
 import type { PDFDocumentProxy } from 'pdfjs-dist';
 import { StatusPill } from '@/components/ui/Badge';
@@ -300,7 +300,7 @@ export function PdfViewerModal({ agreement, onClose, onOpenEditor }: PdfViewerMo
       .then((loaded) => {
         document = loaded;
         if (cancelled) {
-          void loaded.destroy();
+          destroyPdfDocument(loaded);
           return;
         }
         setPdfDocument(loaded);
@@ -315,7 +315,7 @@ export function PdfViewerModal({ agreement, onClose, onOpenEditor }: PdfViewerMo
       });
     return () => {
       cancelled = true;
-      if (document) void document.destroy();
+      destroyPdfDocument(document);
     };
   }, [effectivePdfUrl]);
   const embeddedPdfUrl = effectivePdfUrl

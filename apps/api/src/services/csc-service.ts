@@ -1,9 +1,14 @@
 import { SigningClient } from './signing-client.js';
 import type { PrismaClient } from '@graphsign/db';
-import { KeyCustodyService } from './key-custody-service.js';
+import { KeyCustodyService, type KeyAlgorithm } from './key-custody-service.js';
 import { TsaService } from './tsa-service.js';
 import { generateToken } from '../utils/crypto.js';
 import { BadRequestError, NotFoundError, UnauthorizedError } from '../utils/errors.js';
+import {
+  ALGORITHM_REGISTRY,
+  isPostQuantumAlgorithm,
+  normalizeAlgorithmId,
+} from '../crypto/oids.js';
 
 export interface CscInfoResponse {
   specs: string;
@@ -41,7 +46,7 @@ export interface CscAuthorizeInput {
 export interface CscSignHashInput {
   credentialID: string;
   SAD?: string;
-  hash: string[]; // Base64 encoded document digests
+  hash: string[];
   hashAlgo?: string;
   signAlgo?: string;
 }
@@ -49,11 +54,12 @@ export interface CscSignHashInput {
 export interface CscTimestampInput {
   hash: string;
   hashAlgo?: string;
+  pqcPreferred?: boolean;
 }
 
 /**
  * Cloud Signature Consortium (CSC) v2.2 API Specification Implementation.
- * Standardizes remote signing protocols for self-operated keys and QTSP backends.
+ * Supports classical RSA/ECDSA and NIST FIPS 204 ML-DSA / FIPS 205 SLH-DSA algorithms.
  */
 export class CscService {
   private static readonly sadStore = new Map<
@@ -66,11 +72,9 @@ export class CscService {
     private readonly keyCustodyService: KeyCustodyService,
     private readonly tsaService: TsaService,
     private readonly signingClient = new SigningClient(),
+    private readonly masterKey?: string,
   ) {}
 
-  /**
-   * CSC §8.1: Service information and capabilities.
-   */
   async getInfo(): Promise<CscInfoResponse> {
     return {
       specs: '2.2.0.0',
@@ -87,16 +91,17 @@ export class CscService {
         'signatures/timestamp',
       ],
       algorithms: [
-        '1.2.840.113549.1.1.11', // sha256WithRSAEncryption
-        '1.2.840.10045.4.3.2', // ecdsa-with-SHA256
-        '1.2.840.10045.4.3.3', // ecdsa-with-SHA384
+        ALGORITHM_REGISTRY.ML_DSA_65.oid,
+        ALGORITHM_REGISTRY.ML_DSA_44.oid,
+        ALGORITHM_REGISTRY.ML_DSA_87.oid,
+        ALGORITHM_REGISTRY.SLH_DSA_SHA2_256F.oid,
+        ALGORITHM_REGISTRY.RSA_2048.oid,
+        ALGORITHM_REGISTRY.ECDSA_P256.oid,
+        ALGORITHM_REGISTRY.ECDSA_P384.oid,
       ],
     };
   }
 
-  /**
-   * CSC §11.4: List credentials available to an organisation.
-   */
   async listCredentials(organisationId: string, input: CscCredentialsListInput = {}) {
     const certs = await this.prisma.signingCertificate.findMany({
       where: {
@@ -107,6 +112,7 @@ export class CscService {
       select: {
         id: true,
         name: true,
+        algorithm: true,
         keyFingerprint: true,
         isDefault: true,
       },
@@ -119,9 +125,6 @@ export class CscService {
     };
   }
 
-  /**
-   * CSC §11.5: Detailed credential and certificate information.
-   */
   async getCredentialInfo(organisationId: string, input: CscCredentialsInfoInput) {
     const cert = await this.prisma.signingCertificate.findFirst({
       where: {
@@ -140,14 +143,23 @@ export class CscService {
       certChain.push(cert.chainPem);
     }
 
+    const normalized = normalizeAlgorithmId(cert.algorithm) || 'RSA_2048';
+    const desc = ALGORITHM_REGISTRY[normalized];
+
     return {
       description: cert.name,
       key: {
         status: cert.status.toLowerCase(),
-        algo: cert.algorithm.startsWith('RSA')
-          ? ['1.2.840.113549.1.1.11']
-          : ['1.2.840.10045.4.3.2'],
-        len: cert.algorithm === 'RSA_4096' ? 4096 : 2048,
+        algo: [desc.oid],
+        len:
+          normalized === 'RSA_4096'
+            ? 4096
+            : normalized === 'RSA_2048'
+              ? 2048
+              : desc.expectedPublicKeyBytes
+                ? desc.expectedPublicKeyBytes * 8
+                : 256,
+        version: (cert as any).keyVersion || 1,
       },
       cert: {
         status: cert.status.toLowerCase(),
@@ -165,9 +177,6 @@ export class CscService {
     };
   }
 
-  /**
-   * CSC §11.6: Authorize credential usage (generate SAD token).
-   */
   async authorizeCredential(organisationId: string, input: CscAuthorizeInput) {
     const cert = await this.prisma.signingCertificate.findFirst({
       where: { id: input.credentialID, organisationId, deletedAt: null, status: 'ACTIVE' },
@@ -178,7 +187,7 @@ export class CscService {
     }
 
     const sad = `sad_${generateToken(24)}`;
-    const expiresInSeconds = 300; // 5 minutes
+    const expiresInSeconds = 300;
     const expiresAt = Date.now() + expiresInSeconds * 1000;
 
     CscService.sadStore.set(sad, {
@@ -193,15 +202,11 @@ export class CscService {
     };
   }
 
-  /**
-   * CSC §11.9: Sign document hash(es) with authorized credential.
-   */
   async signHash(organisationId: string, input: CscSignHashInput) {
     if (!input.hash || input.hash.length === 0) {
       throw new BadRequestError('Missing hash array for signature.');
     }
 
-    // Validate SAD if present
     if (input.SAD) {
       const entry = CscService.sadStore.get(input.SAD);
       if (
@@ -222,12 +227,30 @@ export class CscService {
       throw new NotFoundError('Signing credential not found.');
     }
 
+    const algorithm = (normalizeAlgorithmId(cert.algorithm) || 'RSA_2048') as KeyAlgorithm;
+    const keyVersion = this.keyCustodyService.identifyKeyVersion(cert);
+    const keyId = cert.pkcs11KeyId || cert.id;
+    const useExternal = this.signingClient.configured && !isPostQuantumAlgorithm(algorithm);
+
+    let persistedPrivateKeyPem: string | null = null;
+    if (!useExternal) {
+      if ((cert as any).encryptedPrivateKey) {
+        persistedPrivateKeyPem = await this.keyCustodyService.decryptPrivateKeyFromStorage(
+          (cert as any).encryptedPrivateKey,
+          { organisationId, keyId, algorithm, keyVersion },
+          this.masterKey,
+        );
+      } else {
+        const ephemeral = await this.keyCustodyService.generateKeyPair(algorithm, { keyVersion });
+        persistedPrivateKeyPem = ephemeral.privateKeyPem;
+      }
+    }
+
     const signatures: string[] = [];
 
-    // Execute signing for each hash in batch
     for (const hashBase64 of input.hash) {
       let sigBase64: string;
-      if (this.signingClient.configured) {
+      if (useExternal) {
         const signed = await this.signingClient.signHash({
           organisationId,
           certificateId: cert.id,
@@ -235,11 +258,10 @@ export class CscService {
         });
         sigBase64 = signed.signature;
       } else {
-        const dummyPrivateKey = await this.keyCustodyService.generateKeyPair(cert.algorithm as any);
         sigBase64 = await this.keyCustodyService.signHash({
-          keyId: cert.pkcs11KeyId,
-          privateKeyPem: dummyPrivateKey.privateKeyPem,
-          algorithm: cert.algorithm as any,
+          keyId,
+          privateKeyPem: persistedPrivateKeyPem!,
+          algorithm,
           hashBase64,
         });
       }
@@ -249,21 +271,25 @@ export class CscService {
 
     return {
       signatures,
+      algorithm,
+      keyVersion,
     };
   }
 
-  /**
-   * CSC §11.10: Request timestamp token.
-   */
   async timestamp(input: CscTimestampInput) {
     if (!input.hash) {
       throw new BadRequestError('Missing document hash for timestamping.');
     }
 
-    const result = await this.tsaService.requestTimestamp(input.hash);
+    const result = await this.tsaService.requestTimestamp(input.hash, {
+      pqcPreferred: input.pqcPreferred ?? true,
+    });
 
     return {
       timestamp: result.tokenBase64,
+      provider: result.provider,
+      timestampAlgorithm: result.timestampAlgorithm || null,
+      quantumResistant: Boolean(result.quantumResistant),
     };
   }
 }

@@ -70,7 +70,7 @@ export function createWorkflowRoutes(deps?: WorkflowDeps) {
    */
   workflow.post('/:id/review/submit', async (c) => {
     const agreementId = c.req.param('id');
-    const body = await c.req.json().catch(() => ({}));
+    const body = await c.req.json<Record<string, any>>().catch(() => ({}) as Record<string, any>);
     const parseResult = submitReviewSchema.safeParse(body);
 
     if (!parseResult.success) {
@@ -128,7 +128,7 @@ export function createWorkflowRoutes(deps?: WorkflowDeps) {
    */
   workflow.post('/:id/review/approve', async (c) => {
     const agreementId = c.req.param('id');
-    const body = await c.req.json().catch(() => ({}));
+    const body = await c.req.json<Record<string, any>>().catch(() => ({}) as Record<string, any>);
     const parseResult = reviewDecisionSchema.safeParse({ ...body, decision: 'APPROVE' });
 
     if (!parseResult.success) {
@@ -161,7 +161,7 @@ export function createWorkflowRoutes(deps?: WorkflowDeps) {
    */
   workflow.post('/:id/review/reject', async (c) => {
     const agreementId = c.req.param('id');
-    const body = await c.req.json().catch(() => ({}));
+    const body = await c.req.json<Record<string, any>>().catch(() => ({}) as Record<string, any>);
     const parseResult = reviewDecisionSchema.safeParse({ ...body, decision: 'REJECT' });
 
     if (!parseResult.success) {
@@ -194,7 +194,7 @@ export function createWorkflowRoutes(deps?: WorkflowDeps) {
    */
   workflow.post('/:id/send', async (c) => {
     const agreementId = c.req.param('id');
-    const body = await c.req.json().catch(() => ({}));
+    const body = await c.req.json<Record<string, any>>().catch(() => ({}) as Record<string, any>);
     const parseResult = sendAgreementSchema.safeParse(body);
 
     if (!parseResult.success) {
@@ -227,7 +227,7 @@ export function createWorkflowRoutes(deps?: WorkflowDeps) {
    */
   workflow.post('/:id/cancel', async (c) => {
     const agreementId = c.req.param('id');
-    const body = await c.req.json().catch(() => ({}));
+    const body = await c.req.json<Record<string, any>>().catch(() => ({}) as Record<string, any>);
     const parseResult = cancelAgreementSchema.safeParse(body);
 
     if (!parseResult.success) {
@@ -260,7 +260,7 @@ export function createWorkflowRoutes(deps?: WorkflowDeps) {
    */
   workflow.post('/:id/remind', async (c) => {
     const agreementId = c.req.param('id');
-    const body = await c.req.json().catch(() => ({}));
+    const body = await c.req.json<Record<string, any>>().catch(() => ({}) as Record<string, any>);
     const parseResult = sendReminderSchema.safeParse(body);
 
     if (!parseResult.success) {

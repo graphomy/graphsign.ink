@@ -1,3 +1,5 @@
+import type { PDFDocumentProxy } from 'pdfjs-dist';
+
 /** Loads PDF.js lazily so document parsing does not enter the initial app bundle. */
 export async function loadPdfDocument(urlOrData: string | ArrayBuffer | Uint8Array) {
   const pdfjs = await import('pdfjs-dist');
@@ -18,4 +20,19 @@ export async function loadPdfDocument(urlOrData: string | ArrayBuffer | Uint8Arr
   }
 
   return await pdfjs.getDocument({ data: urlOrData }).promise;
+}
+
+/** Releases PDF document worker/memory resources across PDF.js v5/v6 proxies. */
+export function destroyPdfDocument(doc: PDFDocumentProxy | undefined) {
+  if (!doc) return;
+  const legacyDoc = doc as PDFDocumentProxy & { destroy?: () => Promise<void> };
+  if (typeof legacyDoc.destroy === 'function') {
+    void legacyDoc.destroy();
+    return;
+  }
+  if (doc.loadingTask && typeof doc.loadingTask.destroy === 'function') {
+    void doc.loadingTask.destroy();
+    return;
+  }
+  void doc.cleanup();
 }

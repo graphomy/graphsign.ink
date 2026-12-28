@@ -242,7 +242,7 @@ export function createAgreementRoutes(deps?: AgreementDeps) {
       const orgId = userPayload?.orgId || 'default-org-id';
       const userRole = userPayload?.role || 'user';
 
-      const body = await c.req.json().catch(() => ({}));
+      const body = await c.req.json<Record<string, any>>().catch(() => ({}) as Record<string, any>);
       const parsed = activateAgreementSchema.safeParse(body);
 
       if (!parsed.success) {
@@ -362,6 +362,7 @@ export function createAgreementRoutes(deps?: AgreementDeps) {
               primaryUrl: c.env?.TSA_PRIMARY_URL || process.env.TSA_PRIMARY_URL,
               fallbackUrl: c.env?.TSA_FALLBACK_URL || process.env.TSA_FALLBACK_URL,
               fallback2Url: c.env?.TSA_FALLBACK2_URL || process.env.TSA_FALLBACK2_URL,
+              beatQuantumCnsaUrl: c.env?.BEATQUANTUM_TSA_URL || process.env.BEATQUANTUM_TSA_URL,
             });
             const sealingService = new PadesSealingService(
               prisma,
@@ -369,6 +370,7 @@ export function createAgreementRoutes(deps?: AgreementDeps) {
               tsa,
               audit,
               new SigningClient(c.env?.SIGNING_SERVICE_URL, c.env?.SIGNING_SERVICE_TOKEN),
+              c.env?.KEY_CUSTODY_MASTER_KEY || c.env?.JWT_SECRET,
             );
             const sealResult = await sealingService.sealAgreement({
               agreementId: agreement.id,
@@ -470,7 +472,7 @@ export function createAgreementRoutes(deps?: AgreementDeps) {
       const orgId = userPayload?.orgId || 'default-org-id';
       const userRole = userPayload?.role || 'user';
 
-      const body = await c.req.json().catch(() => ({}));
+      const body = await c.req.json<Record<string, any>>().catch(() => ({}) as Record<string, any>);
       const version = await service.createVersion(
         orgId,
         authorId,

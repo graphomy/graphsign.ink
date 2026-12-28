@@ -1,5 +1,6 @@
 vi.mock('@/lib/pdf-document', () => ({
   loadPdfDocument: vi.fn().mockResolvedValue({ numPages: 3, destroy: vi.fn() }),
+  destroyPdfDocument: vi.fn(),
 }));
 vi.mock('./PdfPageCanvas', () => ({
   PdfPageCanvas: ({ pageNumber }: { pageNumber: number }) => (

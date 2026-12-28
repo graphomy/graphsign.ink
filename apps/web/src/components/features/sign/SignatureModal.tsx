@@ -19,6 +19,7 @@ export interface AdoptedSignature {
   fontFamily?: string;
   rawText?: string;
   initialsDataUrl?: string;
+  initialsText?: string;
 }
 
 export interface SignatureModalProps {
@@ -197,29 +198,75 @@ export function SignatureModal({
     }
   }
 
+  function trimCanvasWhitespace(sourceCanvas: HTMLCanvasElement): string {
+    try {
+      const ctx = sourceCanvas.getContext('2d');
+      if (!ctx) return sourceCanvas.toDataURL('image/png');
+      const { width, height } = sourceCanvas;
+      const imageData = ctx.getImageData(0, 0, width, height);
+      const data = imageData.data;
+      let minX = width;
+      let minY = height;
+      let maxX = 0;
+      let maxY = 0;
+      let hasInk = false;
+      for (let y = 0; y < height; y++) {
+        for (let x = 0; x < width; x++) {
+          if (data[(y * width + x) * 4 + 3]! > 0) {
+            hasInk = true;
+            if (x < minX) minX = x;
+            if (x > maxX) maxX = x;
+            if (y < minY) minY = y;
+            if (y > maxY) maxY = y;
+          }
+        }
+      }
+      if (!hasInk) return sourceCanvas.toDataURL('image/png');
+      const pad = 8;
+      const sx = Math.max(0, minX - pad);
+      const sy = Math.max(0, minY - pad);
+      const sw = Math.min(width - sx, maxX - sx + 1 + pad * 2);
+      const sh = Math.min(height - sy, maxY - sy + 1 + pad * 2);
+      const cropped = document.createElement('canvas');
+      cropped.width = Math.max(1, sw);
+      cropped.height = Math.max(1, sh);
+      const cCtx = cropped.getContext('2d');
+      if (!cCtx) return sourceCanvas.toDataURL('image/png');
+      cCtx.drawImage(sourceCanvas, sx, sy, sw, sh, 0, 0, sw, sh);
+      return cropped.toDataURL('image/png');
+    } catch {
+      return sourceCanvas.toDataURL('image/png');
+    }
+  }
+
   function generateTypedDataUrl(
     text: string,
     font: { name: string; family: string },
     isInitials = false,
   ) {
     if (typeof window === 'undefined') return '';
+    const label = text || (isInitials ? 'Initials' : 'Signature');
     try {
       const canvas = document.createElement('canvas');
-      canvas.width = 600;
-      canvas.height = 200;
       const ctx = canvas.getContext('2d');
       if (ctx) {
-        ctx.font = isInitials ? 'bold 48px Arial, sans-serif' : `48px ${font.family}, cursive`;
+        const fontSpec = `500 44px Roboto, ${isInitials ? 'sans-serif' : `${font.family}, sans-serif`}`;
+        ctx.font = fontSpec;
+        const measured = ctx.measureText(label);
+        const padX = 16;
+        const padY = 12;
+        canvas.width = Math.max(60, Math.ceil(measured.width) + padX * 2);
+        canvas.height = 44 + padY * 2;
+        ctx.font = fontSpec;
         ctx.fillStyle = inkColor;
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        ctx.fillText(text || (isInitials ? 'Initials' : 'Signature'), 300, 100);
+        ctx.fillText(label, canvas.width / 2, canvas.height / 2);
         return canvas.toDataURL('image/png');
       }
     } catch {}
-    const fontName = isInitials ? 'Arial, sans-serif' : font.name;
-    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="600" height="200"><text x="50%" y="50%" font-family="${fontName}" font-size="48" font-weight="${isInitials ? 'bold' : 'normal'}" fill="${inkColor}" text-anchor="middle" dominant-baseline="central">${text || (isInitials ? 'Initials' : 'Signature')}</text></svg>`;
-    return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
+    const estWidth = Math.max(80, label.length * 26 + 24);
+    return `data:image/svg+xml;utf8,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="${estWidth}" height="68"><text x="50%" y="50%" font-family="Roboto, sans-serif" font-size="44" font-weight="500" fill="${inkColor}" text-anchor="middle" dominant-baseline="central">${label}</text></svg>`)}`;
   }
 
   function handleFileChange(e: React.ChangeEvent<HTMLInputElement>) {
@@ -260,7 +307,7 @@ export function SignatureModal({
     if (activeTab === 'draw') {
       const canvas = canvasRef.current;
       if (!canvas || !hasDrawn) return;
-      const drawnData = canvas.toDataURL('image/png');
+      const drawnData = trimCanvasWhitespace(canvas);
       finalType = 'DRAWN';
       if (fieldType === 'INITIALS') {
         finalDataUrl = drawnData;
@@ -303,6 +350,7 @@ export function SignatureModal({
         fontFamily,
         rawText,
         initialsDataUrl,
+        initialsText: effectiveInitials,
       });
       onClose();
     }
