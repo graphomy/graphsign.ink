@@ -461,9 +461,41 @@ export function decodePkcs8PrivateKey(pkcs8Der: Uint8Array): {
   }
   const mapped = OID_TO_ALGORITHM[algOid];
   if (!mapped) throw new Error(`Unsupported PKCS#8 algorithm OID: ${algOid}`);
+
+  // RFC 9881 PQC PrivateKey inside PKCS#8 OCTET STRING may be:
+  // - Raw seed (32 bytes) or expanded secret key
+  // - [0] IMPLICIT OCTET STRING seed (0x80 0x20 <32-byte seed>)
+  // - OCTET STRING seed (0x04 0x20 <32-byte seed>)
+  // - SEQUENCE { seed OCTET STRING, expandedKey OCTET STRING }
+  let rawPrivateKey = keyOctet.value;
+  if (rawPrivateKey.length >= 2) {
+    const firstTag = rawPrivateKey[0];
+    if (firstTag === 0x80 || firstTag === 0x04) {
+      try {
+        const inner = parseDer(rawPrivateKey, 0);
+        if (inner.end === rawPrivateKey.length) {
+          rawPrivateKey = inner.value;
+        }
+      } catch {
+        // Keep original bytes if not DER-wrapped
+      }
+    } else if (firstTag === 0x30) {
+      try {
+        const seq = parseDer(rawPrivateKey, 0);
+        if (seq.children.length >= 2 && seq.children[1]?.value?.length) {
+          rawPrivateKey = seq.children[1].value;
+        } else if (seq.children[0]?.value?.length) {
+          rawPrivateKey = seq.children[0].value;
+        }
+      } catch {
+        // Keep original bytes
+      }
+    }
+  }
+
   return {
     algorithm: mapped,
-    rawPrivateKey: keyOctet.value,
+    rawPrivateKey,
     pkcs8Der,
   };
 }

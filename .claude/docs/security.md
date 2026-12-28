@@ -12,23 +12,30 @@ Security is mandatory. Never trade security for convenience.
 
 ### At Rest
 
-- Database: PostgreSQL native + storage-level encryption
-- Object storage: R2/MinIO native encryption
-- Completed documents: envelope-encryption with KMS-held keys
+- **Database:** Neon PostgreSQL storage-level encryption (AES-256 at rest) + TLS in transit
+- **Object storage:** Cloudflare R2 / MinIO server-side encryption
+- **Private signing keys:** Never stored in plaintext; envelope-encrypted in PostgreSQL using **AES-256-GCM** with per-tenant, per-key Data Encryption Keys derived via **HKDF-SHA256** from `KEY_CUSTODY_MASTER_KEY` and bound with tenant/key AAD (`organisationId|keyId|algorithm|v{keyVersion}`)
 
 ### Key Management
 
-- Signing and encryption keys in KMS/HSM — never in code or env files
-- Automated key rotation on schedule
-- Least-privilege: only signing service has key access
+- **Envelope Key Custody (`KeyCustodyService`):** AES-256-GCM wrapped private keys in `signing_certificates` and `signing_key_versions`; fails closed in production if `KEY_CUSTODY_MASTER_KEY` is missing (< 32 chars)
+- **Optional External HSM / JVM Custody:** Supported via `SIGNING_SERVICE_URL` / PKCS#11 for FIPS 140-3 Level 3 / eIDAS QES
+- **Versioned Key Rotation:** `POST /api/v1/certificates/:id/rotate` increments `keyVersion` while retaining retired public keys so historical signatures stay verifiable
+- **Least-privilege API Boundary:** `sanitizeCertificateRecord()` strips `encryptedPrivateKey` from all frontend/API responses
+
+### Digital Signatures & Algorithms
+
+- **Primary Post-Quantum Default:** **ML-DSA-65** (NIST FIPS 204 / RFC 9882 CMS `SignedData`, `SHA-512` digest)
+- **Extensible Registry:** `ML-DSA-44`, `ML-DSA-87`, `SLH-DSA` (`FIPS 205`), plus legacy **RSA-2048/4096** and **ECDSA P-256/P-384** backward compatibility
+- **Timestamping:** **BeatQuantum TSA** (`ML-DSA-87` / `SLH-DSA-SHA2-256f` over the signature value bytes) + legacy FreeTSA / DigiCert / Sectigo
 
 ## Authentication
 
-- JWT (Zitadel-issued)
-- Refresh tokens
+- Stateless Web Crypto JWT (`HMAC-SHA256` / `HS256`) + HTTP-only refresh token rotation (`refresh_sessions`)
+- Passwords hashed with `scrypt` + per-user salt
 - MFA (TOTP) — enforceable at org level, mandatory for admins/super-admin
 - Recovery codes generated and securely stored
-- Short sessions
+- Short sessions (15m access tokens)
 
 ## Authorization
 
@@ -93,19 +100,19 @@ Never log: passwords, API keys, certificates, JWT tokens, customer documents.
 
 ## Document Integrity
 
-- PAdES B-LTA sealing with embedded LTV data
-- Verification independence — documents verify without graphsign.ink
-- RFC 3161 trusted timestamps embedded in seals
+- PAdES B-T / B-LTA sealing (`ML-DSA-65` PQC default & legacy `RSA-2048` / `ECDSA`)
+- Verification independence — documents verify offline or via `/verify/offline` without database state
+- RFC 3161 trusted timestamps embedded in CMS unsigned attributes (`TimeStampToken` over signature value bytes)
 
 ## Data Classification
 
-| Data Type               | Classification | Protection                                 |
-| ----------------------- | -------------- | ------------------------------------------ |
-| Document content        | Confidential   | Encrypted at rest, KMS envelope encryption |
-| Signatures & audit logs | Confidential   | Encrypted, tamper-evident, append-only     |
-| User PII                | Confidential   | Encrypted, access-controlled               |
-| API keys & credentials  | Secret         | KMS/HSM, never logged                      |
-| Signing keys            | Secret         | KMS/HSM only                               |
+| Data Type               | Classification | Protection                                          |
+| ----------------------- | -------------- | --------------------------------------------------- |
+| Document content        | Confidential   | TLS 1.3 in transit, DB/R2 encryption at rest, PAdES |
+| Signatures & audit logs | Confidential   | SHA-256 hash-chained, append-only, RLS isolated     |
+| User PII                | Confidential   | Neon AES-256 at rest, RLS tenant access-controlled  |
+| API keys & credentials  | Secret         | SHA-256 hashed / Worker secrets, never logged       |
+| Signing private keys    | Secret         | HKDF-SHA256 + AES-256-GCM wrapped (or external HSM) |
 
 ## Compliance Framework
 

@@ -50,7 +50,7 @@ CertificateService / PadesSealingService / CscService / VerificationService
 ## 3. Runtime & Cloudflare Workers Evaluation
 
 - **Native Web Crypto:** Cloudflare Workers introduced `webcrypto_modern_algorithms` (October 2026) supporting `ML-DSA-44`, `ML-DSA-65`, and `ML-DSA-87` in `crypto.subtle`. `apps/api/wrangler.toml` enables this flag alongside `nodejs_compat`.
-- **Dual Provider Fallback (`@noble/post-quantum`):** Because `@cloudflare/workers-types` (`5.20261016.1`), Node.js test environments, and native Web Crypto lack `SLH-DSA` (needed to verify BeatQuantum's `R3` root certificate), `WebCryptoProvider.probeNativeMlDsa()` probes `crypto.subtle` at runtime and seamlessly falls back to audited pure-TypeScript `@noble/post-quantum` (`0.7.1`) when native support is absent.
+- **Dual Provider Fallback (`@noble/post-quantum`):** Because some Node/browser environments and native Web Crypto lack `SLH-DSA` (needed to verify BeatQuantum's `R3` root certificate), `WebCryptoProvider.probeNativeMlDsa()` probes `crypto.subtle` at runtime and seamlessly falls back to audited pure-TypeScript `@noble/post-quantum` (`0.8.1`) when native support is absent. PKCS#8 PQC decoding (`apps/api/src/crypto/asn1.ts`) supports both expanded secret keys and RFC 9881 `[0] seed` (32-byte seed) encodings across providers.
 
 ### Measured Performance (ML-DSA-65 in JS/V8)
 
@@ -120,6 +120,14 @@ Evaluation of **BeatQuantum TSA** (`https://beatquantum.com/tsa`, Disclosure v1.
 - **Compatibility & Verification:** Pure RFC 3161 DER over HTTPS (`SHA-256`, `SHA-384`, `SHA-512` accepted; SHA-1/MD5 rejected). Note that `openssl ts -verify` does not support ML-DSA/SLH-DSA; OpenSSL 4 `openssl cms -verify` or Graphsign's `TsaService.verifyTimestampToken()` must be used.
 - **Revocation:** HTTP-only CRLs (`http://crl.beatquantum.com/*.crl`, port 80; no OCSP responder).
 - **Terms & Limitations:** Free / no registration required; provided **"as is"** without SLA or liability; **not** an eIDAS Qualified Trust Service Provider (QTSP) and **not** in default browser/Adobe AATL root stores. Legacy workflows continue using FreeTSA (`https://freetsa.org/tsr`) / DigiCert / Sectigo.
+
+---
+
+### Adobe Acrobat & Third-Party PDF Viewer Compatibility
+
+- **Why a viewer reports _"Document has been altered or corrupted"_:** PDF viewers report _"altered or corrupted"_ whenever either (a) `/ByteRange` digests mismatch or (b) CMS cryptographic signature verification returns `false` — which also occurs in older Adobe Acrobat builds that do not yet recognize post-quantum FIPS 204 ML-DSA OIDs (`2.16.840.1.101.3.4.3.18`) or BeatQuantum `ML-DSA-87` timestamps.
+- **"Signer's identity is unknown":** Self-signed certificates are not in Adobe's commercial AATL store; trust the certificate per the verification FAQ for classical AATL-style workflows (`RSA_2048` / `ECDSA_P256`), and use `/verify` or `/verify/offline` for post-quantum `ML-DSA-65` + `BeatQuantum TSA` validation.
+- **Key-Certificate Binding Guard:** `PdfSignerEngine.ensureValidCertificateAndKey()` verifies keypair correspondence before embedding any signer certificate into CMS `SignedData`.
 
 ---
 

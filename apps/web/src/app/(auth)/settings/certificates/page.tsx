@@ -595,8 +595,9 @@ function CertificatesContent() {
                     <ul className="list-disc pl-4 space-y-1.5">
                       <li>
                         <strong>Self-Signed Certificate:</strong> Generated directly within
-                        GraphSign with RSA-2048/4096 or ECDSA keys. Perfect for internal agreements,
-                        immediate onboarding, and complete cryptographic sealing.
+                        GraphSign with ML-DSA-65 (FIPS 204 Post-Quantum), RSA-2048/4096, or ECDSA
+                        keys. Perfect for internal agreements, immediate onboarding, and complete
+                        cryptographic sealing.
                       </li>
                       <li>
                         <strong>Bring Your Own (BYO) Certificate:</strong> Import an existing

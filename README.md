@@ -4,11 +4,11 @@
 
 **Open-Source & Globally Compliant Electronic Signature & Document Workflow Platform**
 
-[![Release](https://img.shields.io/badge/release-v0.1.0-blue.svg?style=flat-square)](https://github.com/graphomy/graphsign.ink/releases)
+[![Release](https://img.shields.io/badge/release-v0.9.3-blue.svg?style=flat-square)](https://github.com/graphomy/graphsign.ink/releases)
 [![License: AGPL-3.0](https://img.shields.io/badge/License-AGPL--3.0-red.svg?style=flat-square)](LICENSE)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.9.3-3178C6.svg?style=flat-square&logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
-[![Next.js](https://img.shields.io/badge/Next.js-16.4.0-black.svg?style=flat-square&logo=next.js&logoColor=white)](https://nextjs.org/)
-[![Hono](https://img.shields.io/badge/Hono-4.13.13-E36002.svg?style=flat-square&logo=hono&logoColor=white)](https://hono.dev/)
+[![Next.js](https://img.shields.io/badge/Next.js-16.5.3-black.svg?style=flat-square&logo=next.js&logoColor=white)](https://nextjs.org/)
+[![Hono](https://img.shields.io/badge/Hono-5.0.6-E36002.svg?style=flat-square&logo=hono&logoColor=white)](https://hono.dev/)
 [![Cloudflare](https://img.shields.io/badge/Cloudflare-Workers%20%26%20Pages-F38020.svg?style=flat-square&logo=cloudflare&logoColor=white)](https://cloudflare.com/)
 [![PostgreSQL](<https://img.shields.io/badge/Database-PostgreSQL%20(Neon)-4169E1.svg?style=flat-square&logo=postgresql&logoColor=white>)](https://neon.tech/)
 [![Compliance](https://img.shields.io/badge/Compliance-ESIGN%20%7C%20UETA%20%7C%20eIDAS-10B981.svg?style=flat-square)](.claude/docs/product.md)
@@ -41,7 +41,7 @@
 - **🔄 Multi-Party Signing Workflows**: Route agreements sequentially (ordered routing) or in parallel across external signers with automatic reminder dispatches and status progression (`Draft` ➔ `In Review` ➔ `Approved` ➔ `Sent` ➔ `Completed`).
 - **⚖️ Scoped Review Decision Engine**: Built-in internal review gates strictly accessible by designated reviewers and administrators before contracts are dispatched for execution.
 - **🛡️ Enterprise Multi-Tenancy & RBAC**: Strict tenant boundaries enforced via PostgreSQL Row-Level Security (RLS) policies, organization roles (`owner`, `admin`, `member`, `reviewer`), and granular permission enforcement (`documents:read`, `documents:write`, `templates:manage`).
-- **🔐 Post-Quantum & Hybrid Digital Signatures**: Modular cryptographic architecture supporting NIST FIPS 204 **ML-DSA-65** (primary PQC), ML-DSA-44/87, SLH-DSA, and legacy RSA/ECDSA with envelope-encrypted key custody, key versioning, and RFC 3161 post-quantum timestamping via **BeatQuantum TSA** (`ML-DSA-87`). See [PQC Architecture](docs/pqc-architecture.md).
+- **🔐 Post-Quantum & Hybrid Digital Signatures**: Modular cryptographic architecture supporting NIST FIPS 204 **ML-DSA-65** (primary PQC), ML-DSA-44/87, SLH-DSA, and legacy RSA/ECDSA with HKDF-SHA256 + **AES-256-GCM** envelope-encrypted key custody, key versioning, and RFC 3161 post-quantum timestamping via **BeatQuantum TSA** (`ML-DSA-87`). See [PQC Architecture](docs/pqc-architecture.md).
 - **🔒 Tamper-Evident Hash Chains**: SHA-256 hash-chained cryptographic audit logs capturing user agent, IP address, exact timestamps, and certificate validations for forensic admissibility.
 - **⏱️ Timezone-Standardized Records**: All dates and audit logs formatted deterministically in `DD-MON-YYYY HH:mm (TZ)` (e.g. `23-AUG-2026 15:45 (GMT)`), automatically localized to the user's configured profile timezone.
 - **🔑 Dual-Factor Authentication (MFA)**: TOTP authenticator app enforcement, secure session token rotation, and single-session settings controls.
@@ -55,15 +55,15 @@ Graphsign is designed as a modular, lightweight monorepo running on distributed 
 ```
 graphsign.ink/
 ├── apps/
-│   ├── web/               # Next.js 16 (Turbopack) on Cloudflare Pages
+│   ├── web/               # Next.js 16.5 (Turbopack / Webpack) on Cloudflare Pages
 │   │                      # Visual field editor, public signer portal, admin consoles
-│   └── api/               # Hono 4.13 REST API on Cloudflare Workers
-│                          # State machine, JWT auth, Web Crypto, email notifications
+│   └── api/               # Hono 5 REST API on Cloudflare Workers
+│                          # State machine, JWT auth, Web Crypto + PQC, email notifications
 ├── packages/
-│   └── db/                # Prisma ORM schema, migrations, RLS tenant isolation
+│   └── db/                # Prisma 7 ORM schema, migrations, RLS tenant isolation
 ├── services/
-│   └── signing/           # JVM cryptographic signing microservice (PAdES B-LTA / DSS)
-├── Environment_Setup/     # Setup guides, Neon migrations, and local dev guides
+│   └── signing/           # Optional JVM cryptographic signing microservice (PAdES B-LTA / DSS)
+├── docs/                  # PQC architecture, API specs, and Wiki source pages (docs/wiki/)
 └── .github/workflows/     # CI pipelines, deployment matrix, and secret scans
 ```
 
@@ -71,18 +71,20 @@ graphsign.ink/
 
 ## 🛠️ Developer Matrix & Tech Stack
 
-| Layer                  | Technology                                                                                   | Purpose                                                |
-| :--------------------- | :------------------------------------------------------------------------------------------- | :----------------------------------------------------- |
-| **Frontend Framework** | [Next.js 16.4.0](https://nextjs.org/) (React 19, Turbopack)                                  | Responsive, server-rendered and static web application |
-| **Backend API**        | [Hono 4.13.13](https://hono.dev/)                                                            | Ultra-fast, edge-native TypeScript REST API            |
-| **Language & Runtime** | [TypeScript 5.9.3](https://www.typescriptlang.org/)                                          | Type-safe end-to-end schemas and contracts             |
-| **Styling & Icons**    | [Tailwind CSS 4.3.3](https://tailwindcss.com/) + [Lucide Icons](https://lucide.dev/)         | Modern, accessible, clean design system                |
-| **Database & ORM**     | [PostgreSQL (Neon Serverless)](https://neon.tech/) + [Prisma 7.10.1](https://www.prisma.io/) | Multi-tenant schema with driver adapters & migrations  |
-| **Email Delivery**     | [Resend](https://resend.com/)                                                                | Transactional signing invitations, alerts & notices    |
-| **Hosting & Edge**     | [Cloudflare](https://cloudflare.com/) (Workers, Pages, R2)                                   | Edge API execution, static assets, and object storage  |
-| **Authentication**     | [Web Crypto JWT + TOTP](https://developer.mozilla.org/en-US/docs/Web/API/Web_Crypto_API)     | Stateless, standards-compliant authentication          |
-| **Package Manager**    | [pnpm 9+](https://pnpm.io/)                                                                  | Fast, disk space-efficient monorepo workspace          |
-| **Testing Suite**      | [Vitest 4.1.12](https://vitest.dev/) + React Testing Library                                 | 700+ unit and integration tests passing                |
+| Layer                   | Technology                                                                                   | Purpose                                                |
+| :---------------------- | :------------------------------------------------------------------------------------------- | :----------------------------------------------------- |
+| **Frontend Framework**  | [Next.js 16.5.3](https://nextjs.org/) (React 19, Turbopack)                                  | Responsive, server-rendered and static web application |
+| **Backend API**         | [Hono 5.0.6](https://hono.dev/)                                                              | Ultra-fast, edge-native TypeScript REST API            |
+| **Language & Runtime**  | [TypeScript 5.9.3](https://www.typescriptlang.org/)                                          | Type-safe end-to-end schemas and contracts             |
+| **Styling & Icons**     | [Tailwind CSS 4.3.5](https://tailwindcss.com/) + [Lucide Icons](https://lucide.dev/)         | Modern, accessible, clean design system                |
+| **Database & ORM**      | [PostgreSQL (Neon Serverless)](https://neon.tech/) + [Prisma 7.10.1](https://www.prisma.io/) | Multi-tenant schema with driver adapters & migrations  |
+| **Post-Quantum Crypto** | Web Crypto (`webcrypto_modern_algorithms`) + `@noble/post-quantum 0.8.1`                     | FIPS 204 ML-DSA-65/44/87, FIPS 205 SLH-DSA, RSA, ECDSA |
+| **Encryption & Keys**   | TLS 1.3 + HKDF-SHA256 / AES-256-GCM                                                          | Transport security & tenant-bound private-key custody  |
+| **Email Delivery**      | [Resend](https://resend.com/)                                                                | Transactional signing invitations, alerts & notices    |
+| **Hosting & Edge**      | [Cloudflare](https://cloudflare.com/) (Workers, Pages, R2)                                   | Edge API execution, static assets, and object storage  |
+| **Authentication**      | [Web Crypto JWT + TOTP](https://developer.mozilla.org/en-US/docs/Web/API/Web_Crypto_API)     | Stateless, standards-compliant authentication          |
+| **Package Manager**     | [pnpm 9+](https://pnpm.io/)                                                                  | Fast, disk space-efficient monorepo workspace          |
+| **Testing Suite**       | [Vitest 5.1.2](https://vitest.dev/) + React Testing Library                                  | 760+ unit, integration, security & performance tests   |
 
 ---
 
@@ -157,6 +159,7 @@ Configure your environment files:
   ```env
   DATABASE_URL="postgresql://<user>:<password>@<ep-pooler>.neon.tech/neondb?sslmode=require"
   JWT_SECRET="your-secure-jwt-secret-at-least-32-chars-long"
+  KEY_CUSTODY_MASTER_KEY="your-dedicated-32-char-master-key-for-aes-gcm"
   RESEND_API_KEY="re_your_resend_api_key"
   EMAIL_FROM="updates@notification.graphsign.ink"
   ```
@@ -228,8 +231,8 @@ pnpm build
 
 Comprehensive architecture specs, API guides, compliance checklists, and troubleshooting runbooks are maintained in our repository docs and central Wiki:
 
-- **[Post-Quantum Cryptography (PQC) Architecture & Verification Guide](docs/pqc-architecture.md)** — ML-DSA-65 (FIPS 204), BeatQuantum TSA integration, key custody model, and independent signature verification.
-- **[Graphsign.ink Knowledge Base & Documentation Wiki](https://github.com/graphomy/graphsign.ink/wiki)**
+- **[Post-Quantum Cryptography (PQC) Architecture & Verification Guide](docs/pqc-architecture.md)** — ML-DSA-65 (FIPS 204), BeatQuantum TSA integration, AES-256-GCM key custody model, and independent signature verification.
+- **[GitHub Wiki Source Pages](docs/wiki/Home.md)** — Markdown source for publishing to the [Graphsign.ink Knowledge Base & Documentation Wiki](https://github.com/graphomy/graphsign.ink/wiki).
 
 ---
 

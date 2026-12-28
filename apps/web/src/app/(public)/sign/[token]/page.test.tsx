@@ -921,15 +921,15 @@ describe('SignDocumentPage Component Tests (FR-007 Workflow Engine)', () => {
     );
     fireEvent.click(screen.getByTestId('ersd-accept-button'));
 
-    // Verify text field font size 12 and Arial font
+    // Verify text field font size 11 and Roboto font
     const textInput = await screen.findByTestId('input-text-f-text');
-    expect(textInput.style.fontSize).toBe('12px');
-    expect(textInput.style.fontFamily).toContain('Arial');
+    expect(textInput.style.fontSize).toBe('11px');
+    expect(textInput.style.fontFamily).toContain('Roboto');
 
-    // Verify date field font size 12 and Arial font
+    // Verify date field font size 11 and Roboto font
     const dateInput = await screen.findByTestId('input-date-f-date');
-    expect(dateInput.style.fontSize).toBe('12px');
-    expect(dateInput.style.fontFamily).toContain('Arial');
+    expect(dateInput.style.fontSize).toBe('11px');
+    expect(dateInput.style.fontFamily).toContain('Roboto');
 
     // Focus date field to auto-populate today in DD-MON-YYYY format
     fireEvent.focus(dateInput);

@@ -138,6 +138,7 @@ export class VerificationService {
     private readonly auditService?: AuditService,
     private readonly signingClient = new SigningClient(),
     tsaService?: TsaService,
+    private readonly masterKey?: string,
   ) {
     this.keyCustody = keyCustodyService || new KeyCustodyService();
     this.crlOcspService = crlOcspService || new CrlOcspService(this.prisma);
@@ -303,6 +304,7 @@ export class VerificationService {
               this.tsaService,
               audit,
               this.signingClient,
+              this.masterKey,
             );
             const sealResult = await sealingService.sealAgreement({
               agreementId: agreement.id,

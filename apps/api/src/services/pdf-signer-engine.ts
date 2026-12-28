@@ -135,11 +135,13 @@ export class PdfSignerEngine {
       (requestedAlgorithm && normalizeAlgorithmId(requestedAlgorithm)) || 'RSA_2048';
 
     let certDer: Uint8Array | null = null;
+    let parsedCertSpkiPem: string | null = null;
     if (certificatePem && certificatePem.includes('BEGIN CERTIFICATE')) {
       try {
         const candidateDer = pemToDer(certificatePem);
         const parsed = parseX509CertificateDer(candidateDer);
         certDer = candidateDer;
+        parsedCertSpkiPem = derToPem(parsed.spkiDer, 'PUBLIC KEY');
         if (!requestedAlgorithm) {
           resolvedAlg = parsed.publicKeyAlgorithm;
         }
@@ -153,6 +155,23 @@ export class PdfSignerEngine {
       const generated = await keyCustody.generateKeyPair(resolvedAlg);
       effectivePrivPem = generated.privateKeyPem;
       certDer = null; // Must match new keypair
+    } else if (certDer && parsedCertSpkiPem) {
+      // Never embed a certificate whose public key does not match the private signing key
+      try {
+        const probePayload = new TextEncoder().encode('graphsign-keypair-match-probe');
+        const probeSig = await keyCustody.signBytes(resolvedAlg, effectivePrivPem, probePayload);
+        const matches = await keyCustody.verifyBytes(
+          parsedCertSpkiPem,
+          resolvedAlg,
+          probePayload,
+          probeSig,
+        );
+        if (!matches) {
+          certDer = null;
+        }
+      } catch {
+        certDer = null;
+      }
     }
 
     if (!certDer) {

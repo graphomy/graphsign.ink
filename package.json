@@ -28,8 +28,8 @@
     "typecheck": "pnpm -r typecheck"
   },
   "devDependencies": {
-    "@types/node": "^26.6.5",
-    "prettier": "^3.9.10",
+    "@types/node": "^26.6.12",
+    "prettier": "^3.10.3",
     "typescript": "^5.9.3"
   }
 }

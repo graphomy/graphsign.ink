@@ -6,34 +6,35 @@
 
 ## Stack Summary
 
-| Layer                | Selected                                                    | Phase |
-| -------------------- | ----------------------------------------------------------- | ----- |
-| Language             | TypeScript 5+ (strict)                                      | MVP-0 |
-| Frontend             | Next.js 14+ (React 18+), Tailwind CSS 3+, shadcn/ui, PDF.js | MVP-0 |
-| API                  | Hono on Cloudflare Workers (or NestJS/Fastify as container) | MVP-0 |
-| Database             | Neon Postgres 15+ (0.5 GB free, scale-to-zero)              | MVP-0 |
-| ORM                  | Prisma                                                      | MVP-0 |
-| Object Storage       | Cloudflare R2 (10 GB free, no egress)                       | MVP-0 |
-| PDF Signing          | EU DSS / PDFBox (JVM, PAdES B-LTA)                          | V1    |
-| Remote Signing       | CSC (Cloud Signature Consortium) standard                   | V2→V3 |
-| Timestamping         | FreeTSA / Open TSA (RFC 3161)                               | V1    |
-| Key Custody          | Cloud KMS (free tier) → HSM at scale                        | V1    |
-| Auth / IdP           | Zitadel (self-hosted, OIDC/SAML/MFA)                        | V1    |
-| MFA                  | Standard TOTP libraries                                     | V1    |
-| Email                | Resend (~3,000/mo free)                                     | MVP-0 |
-| SMS                  | Twilio (pay per message)                                    | V2    |
-| Queue / Jobs         | Cloudflare Queues + Cron (pg-boss for self-host)            | V1    |
-| AI Drafting          | BYOM adapter + Ollama (local)                               | V1    |
-| Frontend Hosting     | Cloudflare Pages                                            | MVP-0 |
-| Compute Hosting      | Cloudflare Workers (100k req/day free)                      | MVP-0 |
-| Signing Service Host | Fly.io / Railway (JVM container)                            | V1    |
-| Edge / WAF / CDN     | Cloudflare                                                  | MVP-0 |
-| Error Monitoring     | Sentry                                                      | V1    |
-| Analytics            | PostHog (self-host option)                                  | V1    |
-| CI/CD                | GitHub Actions                                              | MVP-0 |
-| Containerisation     | Docker + Docker Compose                                     | V1    |
-| Testing              | Vitest/Jest (unit), Playwright (E2E)                        | MVP-0 |
-| Package Manager      | pnpm                                                        | MVP-0 |
+| Layer                | Selected                                                               | Phase |
+| -------------------- | ---------------------------------------------------------------------- | ----- |
+| Language             | TypeScript 5.9.3 (strict)                                              | MVP-0 |
+| Frontend             | Next.js 16.5.3 (React 19), Tailwind CSS 4.3.5, PDF.js 5.7.284          | MVP-0 |
+| API                  | Hono 5.0.6 on Cloudflare Workers (`webcrypto_modern_algorithms`)       | MVP-0 |
+| Cryptography (PQC)   | Web Crypto + `@noble/post-quantum 0.8.1` (FIPS 204 ML-DSA-65, SLH-DSA) | V1    |
+| Database             | Neon Postgres 15+ + Prisma 7.10.1 (`@prisma/adapter-neon`)             | MVP-0 |
+| ORM                  | Prisma 7.10.1                                                          | MVP-0 |
+| Object Storage       | Cloudflare R2 (10 GB free, no egress)                                  | MVP-0 |
+| PDF Signing          | In-process CMS `SignedData` (ML-DSA-65 / RSA / ECDSA) + optional DSS   | V1    |
+| Remote Signing       | CSC (Cloud Signature Consortium) standard                              | V2→V3 |
+| Timestamping         | BeatQuantum TSA (`ML-DSA-87`) PQC + FreeTSA / DigiCert (RFC 3161)      | V1    |
+| Key Custody          | HKDF-SHA256 + AES-256-GCM envelope encryption (optional HSM/PKCS#11)   | V1    |
+| Auth / IdP           | Web Crypto JWT (`HS256`) + TOTP MFA + scrypt                           | V1    |
+| MFA                  | Standard TOTP libraries                                                | V1    |
+| Email                | Resend (~3,000/mo free)                                                | MVP-0 |
+| SMS                  | Twilio (pay per message)                                               | V2    |
+| Queue / Jobs         | Cloudflare Queues + Cron (pg-boss for self-host)                       | V1    |
+| AI Drafting          | BYOM adapter + Ollama (local)                                          | V1    |
+| Frontend Hosting     | Cloudflare Pages                                                       | MVP-0 |
+| Compute Hosting      | Cloudflare Workers (100k req/day free)                                 | MVP-0 |
+| Signing Service Host | Fly.io / Railway (JVM container)                                       | V1    |
+| Edge / WAF / CDN     | Cloudflare                                                             | MVP-0 |
+| Error Monitoring     | Sentry                                                                 | V1    |
+| Analytics            | PostHog (self-host option)                                             | V1    |
+| CI/CD                | GitHub Actions                                                         | MVP-0 |
+| Containerisation     | Docker + Docker Compose                                                | V1    |
+| Testing              | Vitest/Jest (unit), Playwright (E2E)                                   | MVP-0 |
+| Package Manager      | pnpm                                                                   | MVP-0 |
 
 ## Selection Criteria
 

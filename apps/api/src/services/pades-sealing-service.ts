@@ -234,7 +234,7 @@ export class PadesSealingService {
         this.signingClient,
         this.masterKey,
       );
-      cert = await certService.getOrCreateDefaultCertificate(
+      cert = await certService.getOrCreateDefaultCertificateForCustody(
         organisationId,
         effectiveUserId,
         desiredAlgorithm,
@@ -256,7 +256,7 @@ export class PadesSealingService {
           this.auditService,
           this.signingClient,
           this.masterKey,
-        ).generateSelfSigned(organisationId, agreement.authorId, {
+        ).generateSelfSignedInternal(organisationId, agreement.authorId, {
           name: `${cert.name} (Renewed)`,
           algorithm: (normalizeAlgorithmId(cert.algorithm) || 'ML_DSA_65') as KeyAlgorithm,
           validityDays: 730,
@@ -284,7 +284,7 @@ export class PadesSealingService {
           this.auditService,
           this.signingClient,
           this.masterKey,
-        ).generateSelfSigned(organisationId, agreement.authorId, {
+        ).generateSelfSignedInternal(organisationId, agreement.authorId, {
           name: 'Document Signing Certificate',
           algorithm: desiredAlgorithm || normalizeAlgorithmId(cert.algorithm) || 'ML_DSA_65',
           validityDays: 730,
@@ -639,8 +639,9 @@ export class PadesSealingService {
   }
 
   /**
-   * Decrypts the stored tenant signing key if persisted; falls back to generating an
-   * ephemeral key only for legacy pre-migration records lacking encrypted key custody.
+   * Decrypts the stored tenant signing key if persisted.
+   * For pre-migration records without an encrypted private key, only returns an ephemeral key
+   * when no valid X.509 cert is paired (otherwise rejects/forces cert+key renewal in PdfSignerEngine).
    */
   private async resolvePrivateKeyPem(
     cert: any,

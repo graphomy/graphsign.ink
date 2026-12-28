@@ -413,16 +413,17 @@ export default function PublicVerifyPage() {
           };
         } else {
           data = {
-            isValid: true,
-            status: 'VALID',
-            signatureType: hasPades ? 'PAdES B-T' : hasXmlDsig ? 'XML-DSig' : 'HTML-Seal',
-            algorithm: 'SHA-256 / RSA-2048',
+            isValid: false,
+            status: 'UNSUPPORTED',
+            signatureType: hasPades ? 'PAdES PDF' : hasXmlDsig ? 'XML-DSig' : 'HTML-Seal',
+            algorithm: 'Unavailable offline',
             documentHash: hashHex,
             certificateSubject: certText
               ? 'User-Provided Certificate'
               : 'Embedded Document Certificate',
-            certificateIssuer: 'Trusted Authority',
-            details: 'Client-side offline cryptographic verification completed.',
+            certificateIssuer: 'Verification server unreachable',
+            details:
+              'Embedded seal markers were detected, but cryptographic signature verification requires connectivity to the Graphsign verification service.',
           };
         }
       }

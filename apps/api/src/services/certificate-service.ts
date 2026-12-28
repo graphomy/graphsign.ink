@@ -57,8 +57,25 @@ export class CertificateService {
     private readonly masterKey?: string,
   ) {}
 
-  /** Finds a tenant certificate or provisions a durable default in the signing boundary. */
+  /** Finds a tenant certificate or provisions a durable default (sanitized for API callers). */
   async getOrCreateDefaultCertificate(
+    organisationId: string,
+    userId: string,
+    preferredAlgorithm?: KeyAlgorithm,
+  ) {
+    const cert = await this.getOrCreateDefaultCertificateForCustody(
+      organisationId,
+      userId,
+      preferredAlgorithm,
+    );
+    return sanitizeCertificateRecord(cert);
+  }
+
+  /**
+   * Internal custody helper returning the unsanitized certificate record (including encryptedPrivateKey)
+   * exclusively for server-side PDF/CMS sealing. Never expose its return value directly to API routes.
+   */
+  async getOrCreateDefaultCertificateForCustody(
     organisationId: string,
     userId: string,
     preferredAlgorithm?: KeyAlgorithm,
@@ -83,7 +100,7 @@ export class CertificateService {
           });
         }
       } else if (defaultCertificate.status === 'ACTIVE' && matchesDesired) {
-        return sanitizeCertificateRecord(defaultCertificate);
+        return defaultCertificate;
       }
     }
 
@@ -107,9 +124,9 @@ export class CertificateService {
           where: { id: certificate.id },
           data: { isDefault: true },
         });
-        return sanitizeCertificateRecord({ ...certificate, isDefault: true });
+        return { ...certificate, isDefault: true };
       }
-      return sanitizeCertificateRecord(certificate);
+      return certificate;
     }
 
     let algorithmToCreate: KeyAlgorithm = preferredAlgorithm || 'ML_DSA_65';
@@ -125,7 +142,7 @@ export class CertificateService {
     }
 
     return (
-      await this.generateSelfSigned(organisationId, userId, {
+      await this.generateSelfSignedInternal(organisationId, userId, {
         name: isPostQuantumAlgorithm(algorithmToCreate)
           ? `Default ${algorithmToCreate.replace(/_/g, '-')} PQC Certificate`
           : 'Default Signing Certificate',
@@ -140,6 +157,27 @@ export class CertificateService {
    * Generates a new self-signed X.509 / PQC certificate for an organisation (FR-012.002).
    */
   async generateSelfSigned(
+    organisationId: string,
+    userId: string,
+    input: GenerateSelfSignedInput,
+    ipAddress?: string,
+    userAgent?: string,
+  ) {
+    const { certificate } = await this.generateSelfSignedInternal(
+      organisationId,
+      userId,
+      input,
+      ipAddress,
+      userAgent,
+    );
+    // Custody never exports private keys into API responses.
+    return { certificate: sanitizeCertificateRecord(certificate) };
+  }
+
+  /**
+   * Internal custody helper returning the unsanitized created certificate record.
+   */
+  async generateSelfSignedInternal(
     organisationId: string,
     userId: string,
     input: GenerateSelfSignedInput,
@@ -338,8 +376,7 @@ export class CertificateService {
       },
     });
 
-    // Custody never exports private keys into API responses.
-    return { certificate: sanitizeCertificateRecord(certificate) };
+    return { certificate };
   }
 
   /**

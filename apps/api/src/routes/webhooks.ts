@@ -135,7 +135,7 @@ export function createWebhookRoutes(deps?: WebhookDeps) {
     const { prisma, signingService } = getServices(c);
     const principal = c.get('principal');
 
-    const body = await c.req.json().catch(() => ({}));
+    const body = await c.req.json<Record<string, any>>().catch(() => ({}) as Record<string, any>);
     const parseResult = createWebhookSchema.safeParse(body);
     if (!parseResult.success) {
       throw new BadRequestError(parseResult.error.issues.map((i) => i.message).join(', '));
@@ -256,7 +256,7 @@ export function createWebhookRoutes(deps?: WebhookDeps) {
     });
     if (!sub) throw new NotFoundError('Webhook subscription not found');
 
-    const body = await c.req.json().catch(() => ({}));
+    const body = await c.req.json<Record<string, any>>().catch(() => ({}) as Record<string, any>);
     const parseResult = updateWebhookSchema.safeParse(body);
     if (!parseResult.success) {
       throw new BadRequestError(parseResult.error.issues.map((i) => i.message).join(', '));
@@ -407,7 +407,7 @@ export function createWebhookRoutes(deps?: WebhookDeps) {
     });
     if (!sub) throw new NotFoundError('Webhook subscription not found');
 
-    const body = await c.req.json().catch(() => ({}));
+    const body = await c.req.json<Record<string, any>>().catch(() => ({}) as Record<string, any>);
     const eventType: WebhookEventType = body.eventType || 'document.completed';
 
     const def = WEBHOOK_EVENT_REGISTRY[eventType] || WEBHOOK_EVENT_REGISTRY['document.completed'];

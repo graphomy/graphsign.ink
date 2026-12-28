@@ -1682,32 +1682,57 @@ export default function SignDocumentPage({ params }: { params: Promise<{ token: 
                                 title="Click to modify signature"
                                 data-testid={`signature-applied-${field.id}`}
                               >
-                                {typeof value === 'string' && value.startsWith('data:') ? (
-                                  <img
-                                    src={value}
-                                    alt="Applied Signature"
-                                    className="max-h-full max-w-full object-contain"
-                                  />
-                                ) : (
-                                  <span
-                                    style={{
-                                      fontSize: '12px',
-                                      fontFamily:
-                                        field.type === 'INITIALS' ? 'Arial, sans-serif' : undefined,
-                                    }}
-                                    className={`${
-                                      field.type === 'INITIALS'
-                                        ? 'text-ink-900 font-bold'
-                                        : 'font-serif italic text-sm text-ink-900 font-bold'
-                                    }`}
-                                  >
-                                    {typeof value === 'object' &&
-                                    value !== null &&
-                                    'data' in (value as Record<string, unknown>)
-                                      ? String((value as Record<string, unknown>).data)
-                                      : String(value)}
-                                  </span>
-                                )}
+                                {(() => {
+                                  const displayText =
+                                    field.type === 'INITIALS'
+                                      ? adoptedSignature?.initialsText ||
+                                        (adoptedSignature?.type === 'TYPED'
+                                          ? adoptedSignature.rawText
+                                          : undefined)
+                                      : adoptedSignature?.type === 'TYPED'
+                                        ? adoptedSignature.rawText
+                                        : undefined;
+                                  const isTypedOrTextInitials =
+                                    (field.type === 'INITIALS' &&
+                                      Boolean(displayText) &&
+                                      adoptedSignature?.initialsDataUrl !==
+                                        adoptedSignature?.dataUrl) ||
+                                    (field.type === 'SIGNATURE' &&
+                                      adoptedSignature?.type === 'TYPED' &&
+                                      Boolean(displayText)) ||
+                                    !(typeof value === 'string' && value.startsWith('data:'));
+
+                                  if (
+                                    !isTypedOrTextInitials &&
+                                    typeof value === 'string' &&
+                                    value.startsWith('data:')
+                                  ) {
+                                    return (
+                                      <img
+                                        src={value}
+                                        alt="Applied Signature"
+                                        className="max-h-full max-w-full object-contain"
+                                      />
+                                    );
+                                  }
+
+                                  return (
+                                    <span
+                                      style={{
+                                        fontSize: '11px',
+                                        fontFamily: "var(--font-roboto), 'Roboto', sans-serif",
+                                      }}
+                                      className="text-ink-900 font-medium leading-tight truncate max-w-full"
+                                    >
+                                      {displayText ||
+                                        (typeof value === 'object' &&
+                                        value !== null &&
+                                        'data' in (value as Record<string, unknown>)
+                                          ? String((value as Record<string, unknown>).data)
+                                          : String(value))}
+                                    </span>
+                                  );
+                                })()}
                                 <span className="absolute bottom-0.5 right-1 text-[9px] text-ink-600 bg-white/90 px-1 rounded opacity-0 group-hover:opacity-100 transition-opacity font-bold shadow-2xs">
                                   Change
                                 </span>
@@ -1736,8 +1761,11 @@ export default function SignDocumentPage({ params }: { params: Promise<{ token: 
                             placeholder={field.placeholder || 'Enter text…'}
                             value={typeof value === 'string' ? value : ''}
                             onChange={(e) => handleInputChange(field.id, e.target.value)}
-                            style={{ fontSize: '12px', fontFamily: 'Arial, sans-serif' }}
-                            className="w-full h-full text-xs font-medium px-1.5 bg-transparent border-0 focus:outline-none text-ink-900 text-center"
+                            style={{
+                              fontSize: '11px',
+                              fontFamily: "var(--font-roboto), 'Roboto', sans-serif",
+                            }}
+                            className="w-full h-full font-medium px-1.5 bg-transparent border-0 focus:outline-none text-ink-900 text-center"
                             data-testid={`input-text-${field.id}`}
                           />
                         )}
@@ -1769,8 +1797,11 @@ export default function SignDocumentPage({ params }: { params: Promise<{ token: 
                                 }
                               }
                             }}
-                            style={{ fontSize: '12px', fontFamily: 'Arial, sans-serif' }}
-                            className="w-full h-full text-xs font-medium px-1 bg-transparent border-0 focus:outline-none text-ink-900 text-center"
+                            style={{
+                              fontSize: '11px',
+                              fontFamily: "var(--font-roboto), 'Roboto', sans-serif",
+                            }}
+                            className="w-full h-full font-medium px-1 bg-transparent border-0 focus:outline-none text-ink-900 text-center"
                             data-testid={`input-date-${field.id}`}
                           />
                         )}
@@ -1781,8 +1812,11 @@ export default function SignDocumentPage({ params }: { params: Promise<{ token: 
                               field.options.map((opt, oIdx) => (
                                 <label
                                   key={oIdx}
-                                  className="flex items-center gap-1.5 cursor-pointer text-ink-900 text-xs py-0.5 select-none"
-                                  style={{ fontSize: '12px', fontFamily: 'Arial, sans-serif' }}
+                                  className="flex items-center gap-1.5 cursor-pointer text-ink-900 py-0.5 select-none"
+                                  style={{
+                                    fontSize: '11px',
+                                    fontFamily: "var(--font-roboto), 'Roboto', sans-serif",
+                                  }}
                                 >
                                   <input
                                     type="radio"
@@ -1799,8 +1833,11 @@ export default function SignDocumentPage({ params }: { params: Promise<{ token: 
                               ))
                             ) : (
                               <label
-                                className="flex items-center gap-1.5 cursor-pointer text-ink-900 text-xs select-none"
-                                style={{ fontSize: '12px', fontFamily: 'Arial, sans-serif' }}
+                                className="flex items-center gap-1.5 cursor-pointer text-ink-900 select-none"
+                                style={{
+                                  fontSize: '11px',
+                                  fontFamily: "var(--font-roboto), 'Roboto', sans-serif",
+                                }}
                               >
                                 <input
                                   type="radio"
@@ -1824,7 +1861,11 @@ export default function SignDocumentPage({ params }: { params: Promise<{ token: 
                             placeholder="email@example.com"
                             value={typeof value === 'string' ? value : ''}
                             onChange={(e) => handleInputChange(field.id, e.target.value)}
-                            className="w-full h-full text-xs font-medium px-1.5 bg-transparent border-0 focus:outline-none text-ink-900 text-center"
+                            style={{
+                              fontSize: '11px',
+                              fontFamily: "var(--font-roboto), 'Roboto', sans-serif",
+                            }}
+                            className="w-full h-full font-medium px-1.5 bg-transparent border-0 focus:outline-none text-ink-900 text-center"
                             data-testid={`input-email-${field.id}`}
                           />
                         )}
@@ -1845,7 +1886,11 @@ export default function SignDocumentPage({ params }: { params: Promise<{ token: 
                             disabled={!isAssignedToMe}
                             value={typeof value === 'string' ? value : ''}
                             onChange={(e) => handleInputChange(field.id, e.target.value)}
-                            className="w-full h-full text-xs bg-transparent border-0 focus:outline-none text-ink-900 text-center"
+                            style={{
+                              fontSize: '11px',
+                              fontFamily: "var(--font-roboto), 'Roboto', sans-serif",
+                            }}
+                            className="w-full h-full bg-transparent border-0 focus:outline-none text-ink-900 text-center"
                           >
                             <option value="">Select option…</option>
                             {field.options?.map((opt, oIdx) => (

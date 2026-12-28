@@ -1,7 +1,14 @@
 import { describe, it, expect } from 'vitest';
 import { CryptoRegistry } from './registry.js';
 import { ALGORITHM_REGISTRY } from './oids.js';
-import { pemToDer } from './asn1.js';
+import {
+  derInteger,
+  derSequence,
+  derTag,
+  derToPem,
+  encodeAlgorithmIdentifier,
+  pemToDer,
+} from './asn1.js';
 import { KeyCustodyService } from '../services/key-custody-service.js';
 
 describe('Modular PQC Cryptographic Core (FIPS 204 ML-DSA & Legacy Compatibility)', () => {
@@ -95,4 +102,19 @@ describe('Modular PQC Cryptographic Core (FIPS 204 ML-DSA & Legacy Compatibility
     expect(sig.length).toBe(49856);
     expect(await keyCustody.verifyBytes(kp.publicKeyPem, 'SLH_DSA_SHA2_256F', msg, sig)).toBe(true);
   }, 15000);
+
+  it('decodes RFC 9881 [0] seed (34-byte) PKCS#8 ML-DSA-65 private keys across providers', async () => {
+    const seed = crypto.getRandomValues(new Uint8Array(32));
+    const seedTagged = derTag(0x80, seed);
+    const pkcs8SeedDer = derSequence(
+      derInteger(0),
+      encodeAlgorithmIdentifier('ML_DSA_65'),
+      derTag(0x04, seedTagged),
+    );
+    const privPem = derToPem(pkcs8SeedDer, 'PRIVATE KEY');
+    const pubPem = keyCustody.derivePublicKeyPem('ML_DSA_65', privPem);
+    const msg = new TextEncoder().encode('RFC 9881 [0] seed test payload');
+    const sig = await keyCustody.signBytes('ML_DSA_65', privPem, msg);
+    expect(await keyCustody.verifyBytes(pubPem, 'ML_DSA_65', msg, sig)).toBe(true);
+  });
 });

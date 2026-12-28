@@ -37,7 +37,7 @@ export function createCertificateRoutes(deps?: CertificateDeps) {
       keyCustody,
       audit,
       new SigningClient(c.env?.SIGNING_SERVICE_URL, c.env?.SIGNING_SERVICE_TOKEN),
-      c.env?.KEY_CUSTODY_MASTER_KEY,
+      c.env?.KEY_CUSTODY_MASTER_KEY || c.env?.JWT_SECRET,
     );
     return { prisma, certService, keyCustody };
   }

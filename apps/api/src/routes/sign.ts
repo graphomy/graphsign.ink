@@ -1,6 +1,7 @@
 import { SigningClient } from '../services/signing-client.js';
 import { Hono } from 'hono';
 import type { PrismaClient } from '@graphsign/db';
+import { TsaService } from '../services/tsa-service.js';
 import { getDbClient } from '../utils/db.js';
 import { WorkflowService } from '../services/workflow-service.js';
 import type { AuditService } from '../services/audit-service.js';
@@ -55,6 +56,12 @@ export function createSignRoutes(deps?: SignDeps) {
         prisma,
       );
 
+    const tsaService = new TsaService({
+      primaryUrl: c.env?.TSA_PRIMARY_URL || process.env.TSA_PRIMARY_URL,
+      fallbackUrl: c.env?.TSA_FALLBACK_URL || process.env.TSA_FALLBACK_URL,
+      fallback2Url: c.env?.TSA_FALLBACK2_URL || process.env.TSA_FALLBACK2_URL,
+      beatQuantumCnsaUrl: c.env?.BEATQUANTUM_TSA_URL || process.env.BEATQUANTUM_TSA_URL,
+    });
     const service = new WorkflowService(
       prisma,
       audit,
@@ -62,6 +69,8 @@ export function createSignRoutes(deps?: SignDeps) {
       undefined,
       undefined,
       new SigningClient(c.env?.SIGNING_SERVICE_URL, c.env?.SIGNING_SERVICE_TOKEN),
+      tsaService,
+      c.env?.KEY_CUSTODY_MASTER_KEY || c.env?.JWT_SECRET,
     );
     return { service };
   }

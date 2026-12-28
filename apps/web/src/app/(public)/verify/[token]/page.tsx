@@ -133,8 +133,8 @@ export default function TokenVerifyPage() {
               <em>Signature Panel</em> (top bar or left pane).
             </li>
             <li>
-              Right-click the signature and choose <strong>Show Signature Properties</strong>{' '}
-              $\rightarrow$ <strong>Show Signer&apos;s Certificate</strong>.
+              Right-click the signature and choose <strong>Show Signature Properties</strong> →{' '}
+              <strong>Show Signer&apos;s Certificate</strong>.
             </li>
             <li>
               Navigate to the <strong>Trust</strong> tab and click{' '}

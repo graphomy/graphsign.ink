@@ -530,11 +530,14 @@ export class PdfAssemblyService {
                 ? await pdfDoc.embedJpg(imgBuffer)
                 : await pdfDoc.embedPng(imgBuffer);
 
+            const scale = Math.min(sigW / embeddedImg.width, sigH / embeddedImg.height);
+            const drawW = embeddedImg.width * scale;
+            const drawH = embeddedImg.height * scale;
             page.drawImage(embeddedImg, {
-              x: sigX,
-              y: sigY,
-              width: sigW,
-              height: sigH,
+              x: sigX + (sigW - drawW) / 2,
+              y: sigY + (sigH - drawH) / 2,
+              width: drawW,
+              height: drawH,
             });
             continue;
           } catch (err) {
@@ -550,7 +553,7 @@ export class PdfAssemblyService {
         }
         const cleanText = textToDraw.replace(/[^\x20-\x7E]/g, '') || matchedRecip?.name || 'Signed';
 
-        const fontSize = Math.min(14, Math.max(9, sigH * 0.45));
+        const fontSize = 11;
         page.drawText(cleanText, {
           x: sigX + 4,
           y: sigY + Math.max(3, sigH / 2 - fontSize / 3),
@@ -592,11 +595,14 @@ export class PdfAssemblyService {
                 ? await pdfDoc.embedJpg(imgBuffer)
                 : await pdfDoc.embedPng(imgBuffer);
 
+            const scale = Math.min(initW / embeddedImg.width, initH / embeddedImg.height);
+            const drawW = embeddedImg.width * scale;
+            const drawH = embeddedImg.height * scale;
             page.drawImage(embeddedImg, {
-              x: initX,
-              y: initY,
-              width: initW,
-              height: initH,
+              x: initX + (initW - drawW) / 2,
+              y: initY + (initH - drawH) / 2,
+              width: drawW,
+              height: drawH,
             });
             continue;
           } catch (err) {
@@ -614,7 +620,7 @@ export class PdfAssemblyService {
         const cleanText =
           textToDraw.replace(/[^\x20-\x7E]/g, '') || matchedRecip?.name || 'Initials';
 
-        const fontSize = Math.min(13, Math.max(9, initH * 0.5));
+        const fontSize = 11;
         page.drawText(cleanText, {
           x: initX + 4,
           y: initY + Math.max(3, initH / 2 - fontSize / 3),
@@ -670,7 +676,7 @@ export class PdfAssemblyService {
         page.drawText(this.cleanWinAnsi(displayVal), {
           x: boxX + 4,
           y: boxY + Math.max(2, boxH / 2 - 4),
-          size: Math.min(12, Math.max(9, boxH * 0.6)),
+          size: 11,
           font: helvetica,
           color: rgb(0.1, 0.14, 0.24),
         });

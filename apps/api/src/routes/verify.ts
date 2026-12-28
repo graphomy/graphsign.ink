@@ -6,6 +6,7 @@ import { VerificationService } from '../services/verification-service.js';
 import { BatchVerificationService } from '../services/batch-verification-service.js';
 import { CrlOcspService } from '../services/crl-ocsp-service.js';
 import { KeyCustodyService } from '../services/key-custody-service.js';
+import { TsaService } from '../services/tsa-service.js';
 import { PrismaAuditService, type AuditService } from '../services/audit-service.js';
 import { verifyHashSchema } from '../validators/certificate-validators.js';
 import { BadRequestError } from '../utils/errors.js';
@@ -31,6 +32,12 @@ export function createPublicVerifyRoutes(deps?: VerifyDeps) {
     const crlOcsp = deps?.crlOcspService || new CrlOcspService(prisma);
     const audit = deps?.auditService || new PrismaAuditService(prisma);
 
+    const tsaService = new TsaService({
+      primaryUrl: c.env?.TSA_PRIMARY_URL || process.env.TSA_PRIMARY_URL,
+      fallbackUrl: c.env?.TSA_FALLBACK_URL || process.env.TSA_FALLBACK_URL,
+      fallback2Url: c.env?.TSA_FALLBACK2_URL || process.env.TSA_FALLBACK2_URL,
+      beatQuantumCnsaUrl: c.env?.BEATQUANTUM_TSA_URL || process.env.BEATQUANTUM_TSA_URL,
+    });
     const verificationService =
       deps?.verificationService ||
       new VerificationService(
@@ -39,6 +46,8 @@ export function createPublicVerifyRoutes(deps?: VerifyDeps) {
         crlOcsp,
         audit,
         new SigningClient(c.env?.SIGNING_SERVICE_URL, c.env?.SIGNING_SERVICE_TOKEN),
+        tsaService,
+        c.env?.KEY_CUSTODY_MASTER_KEY || c.env?.JWT_SECRET,
       );
     const batchService =
       deps?.batchService || new BatchVerificationService(verificationService, audit);
@@ -62,7 +71,7 @@ export function createPublicVerifyRoutes(deps?: VerifyDeps) {
   // POST /verify/hash (Public lookup by client-computed hash)
   verify.post('/hash', async (c) => {
     const { verificationService, context } = getServices(c);
-    const body = await c.req.json().catch(() => ({}));
+    const body = await c.req.json<Record<string, any>>().catch(() => ({}) as Record<string, any>);
     const parseResult = verifyHashSchema.safeParse(body);
 
     if (!parseResult.success) {
@@ -81,7 +90,7 @@ export function createPublicVerifyRoutes(deps?: VerifyDeps) {
   // POST /verify/file (Public lookup by file payload - INK-135)
   verify.post('/file', async (c) => {
     const { verificationService, context } = getServices(c);
-    const body = await c.req.json().catch(() => ({}));
+    const body = await c.req.json<Record<string, any>>().catch(() => ({}) as Record<string, any>);
 
     if (!body.fileData) {
       throw new BadRequestError('Missing fileData in request payload.');
@@ -98,7 +107,7 @@ export function createPublicVerifyRoutes(deps?: VerifyDeps) {
   // POST /verify/offline (Offline verification without DB/network - INK-137)
   verify.post('/offline', async (c) => {
     const { verificationService } = getServices(c);
-    const body = await c.req.json().catch(() => ({}));
+    const body = await c.req.json<Record<string, any>>().catch(() => ({}) as Record<string, any>);
 
     if (!body.fileData) {
       throw new BadRequestError('Missing fileData in request payload.');
@@ -114,7 +123,7 @@ export function createPublicVerifyRoutes(deps?: VerifyDeps) {
   // POST /verify/batch (Batch verify up to 100 documents - INK-136)
   verify.post('/batch', async (c) => {
     const { batchService, context } = getServices(c);
-    const body = await c.req.json().catch(() => ({}));
+    const body = await c.req.json<Record<string, any>>().catch(() => ({}) as Record<string, any>);
 
     if (!body.items || !Array.isArray(body.items)) {
       throw new BadRequestError('Error: No documents selected.');
@@ -127,7 +136,7 @@ export function createPublicVerifyRoutes(deps?: VerifyDeps) {
   // POST /verify/batch/export (Download batch verification report CSV/PDF - INK-136)
   verify.post('/batch/export', async (c) => {
     const { batchService, context } = getServices(c);
-    const body = await c.req.json().catch(() => ({}));
+    const body = await c.req.json<Record<string, any>>().catch(() => ({}) as Record<string, any>);
 
     if (!body.items || !Array.isArray(body.items)) {
       throw new BadRequestError('Error: No documents selected.');

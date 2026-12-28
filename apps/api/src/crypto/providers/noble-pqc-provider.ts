@@ -182,6 +182,9 @@ export class NoblePqcProvider implements CryptoProvider {
       if (signer.lengths.seed && raw.length === signer.lengths.seed) {
         return signer.keygen(raw).secretKey;
       }
+      if (signer.lengths.secretKey && raw.length === signer.lengths.secretKey) {
+        return raw;
+      }
       return raw;
     }
     return input;
